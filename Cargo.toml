@@ -3,11 +3,6 @@ name = "sg-matter-bridge"
 version = "0.1.0"
 edition = "2021"
 
-[features]
-default = ["std", "zeroconf"]
-std = []
-zeroconf = []
-
 [dependencies]
 async-io = { version = "2", default-features = false }
 embassy-futures = "0.1"
@@ -17,7 +12,6 @@ embassy-time-queue-utils = { version = "0.1", features = ["generic-queue-64"] }
 env_logger = "0.11"
 futures-lite = "2"
 log = { version = "0.4", features = ["max_level_debug", "release_max_level_debug"] }
-nix = { version = "0.27", features = ["net"] }
 static_cell = "2"
 
 [dependencies.lwm2m]
