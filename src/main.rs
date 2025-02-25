@@ -19,7 +19,7 @@ use core::pin::pin;
 
 use std::net::UdpSocket;
 
-use embassy_futures::select::{select, select4};
+use embassy_futures::select::select4;
 
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_time::{Duration, Timer};
@@ -146,14 +146,11 @@ fn main() -> Result<(), Error> {
     // The returned socket should be splittable into two halves, where each half implements `UdpSend` and `UdpReceive` respectively
     let socket = async_io::Async::<UdpSocket>::bind(MATTER_SOCKET_BIND_ADDR)?;
 
-    // Run the Matter and mDNS transports
+    // Run the Matter transport
     info!(
-        "Transport memory: Transport fut (stack)={}B, mDNS fut (stack)={}B",
+        "Transport memory: Transport fut (stack)={}B",
         core::mem::size_of_val(&matter.run(&socket, &socket, DiscoveryCapabilities::IP)),
-        core::mem::size_of_val(&run_mdns(matter))
     );
-
-    let mut mdns = pin!(run_mdns(matter));
 
     let mut transport = pin!(matter.run(&socket, &socket, DiscoveryCapabilities::IP));
 
@@ -174,12 +171,7 @@ fn main() -> Result<(), Error> {
     let mut persist = pin!(psm.run(dir, matter));
 
     // Combine all async tasks in a single one
-    let all = select4(
-        &mut transport,
-        &mut mdns,
-        &mut persist,
-        select(&mut respond, &mut device).coalesce(),
-    );
+    let all = select4(&mut transport, &mut persist, &mut respond, &mut device);
 
     // NOTE:
     // Replace with a different executor for e.g. `no_std` environments
@@ -221,9 +213,4 @@ fn dm_handler<'a>(
             )
             .chain(1, cluster_on_off::ID, on_off),
     )
-}
-
-async fn run_mdns(_matter: &Matter<'_>) -> Result<(), Error> {
-    // Nothing to run
-    core::future::pending().await
 }
