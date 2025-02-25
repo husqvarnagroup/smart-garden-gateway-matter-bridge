@@ -1,0 +1,16 @@
+[package]
+name = "sg-matter-bridge"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+
+[dependencies.lwm2m]
+path = "../sg-lemonbeat-cargo/lwm2m"
+
+[dependencies.rs-matter]
+path = "../rs-matter/rs-matter"
+features = ["std", "async-io", "async-compat", "zeroconf"]
+
+[dependencies.rs-matter-macros]
+path = "../rs-matter/rs-matter-macros"
