@@ -25,7 +25,7 @@ use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_time::{Duration, Timer};
 use log::info;
 
-use rs_matter::core::{BasicCommData, Matter, MATTER_PORT};
+use rs_matter::core::{BasicCommData, MATTER_PORT, Matter};
 use rs_matter::data_model::cluster_basic_information::BasicInfoConfig;
 use rs_matter::data_model::cluster_on_off;
 use rs_matter::data_model::core::IMBuffer;
