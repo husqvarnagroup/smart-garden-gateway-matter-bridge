@@ -128,11 +128,11 @@ fn run() -> Result<(), Error> {
     let subscriptions = SUBSCRIPTIONS.uninit().init_with(Subscriptions::init());
 
     // Assemble our Data Model handler by composing the predefined Root Endpoint handler with our custom On/Off clusters
-    let dm_handler = HandlerCompat(dm_handler(&matter, &on_off));
+    let dm_handler = HandlerCompat(dm_handler(matter, &on_off));
 
     // Create a default responder capable of handling up to 3 subscriptions
     // All other subscription requests will be turned down with "resource exhausted"
-    let responder = DefaultResponder::new(&matter, buffers, &subscriptions, dm_handler);
+    let responder = DefaultResponder::new(matter, buffers, subscriptions, dm_handler);
     info!(
         "Responder memory: Responder (stack)={}B, Runner fut (stack)={}B",
         core::mem::size_of_val(&responder),
@@ -166,10 +166,10 @@ fn run() -> Result<(), Error> {
     info!(
         "Transport memory: Transport fut (stack)={}B, mDNS fut (stack)={}B",
         core::mem::size_of_val(&matter.run(&socket, &socket, DiscoveryCapabilities::IP)),
-        core::mem::size_of_val(&run_mdns(&matter))
+        core::mem::size_of_val(&run_mdns(matter))
     );
 
-    let mut mdns = pin!(run_mdns(&matter));
+    let mut mdns = pin!(run_mdns(matter));
 
     let mut transport = pin!(matter.run(&socket, &socket, DiscoveryCapabilities::IP));
 
@@ -180,14 +180,14 @@ fn run() -> Result<(), Error> {
     info!(
         "Persist memory: Persist (BSS)={}B, Persist fut (stack)={}B",
         core::mem::size_of::<Psm<4096>>(),
-        core::mem::size_of_val(&psm.run(std::env::temp_dir().join("rs-matter"), &matter))
+        core::mem::size_of_val(&psm.run(std::env::temp_dir().join("rs-matter"), matter))
     );
 
     let dir = std::env::temp_dir().join("rs-matter");
 
-    psm.load(&dir, &matter)?;
+    psm.load(&dir, matter)?;
 
-    let mut persist = pin!(psm.run(dir, &matter));
+    let mut persist = pin!(psm.run(dir, matter));
 
     // Combine all async tasks in a single one
     let all = select4(
