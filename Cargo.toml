@@ -5,14 +5,12 @@ edition = "2024"
 
 [dependencies]
 async-io = { version = "2", default-features = false }
-embassy-futures = "0.1"
 embassy-sync = "0.6"
-embassy-time = "0.4"
 embassy-time-queue-utils = { version = "0.1", features = ["generic-queue-64"] }
 env_logger = "0.11"
-futures-lite = "2"
 log = { version = "0.4", features = ["max_level_debug", "release_max_level_debug"] }
 static_cell = "2"
+tokio = { version = "1.43.0", features = ["macros"] }
 
 [dependencies.lwm2m]
 path = "../sg-lemonbeat-cargo/lwm2m"

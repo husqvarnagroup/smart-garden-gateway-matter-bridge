@@ -15,15 +15,12 @@
  *    limitations under the License.
  */
 
-use core::pin::pin;
-
 use std::net::UdpSocket;
-
-use embassy_futures::select::select4;
+use std::pin::pin;
 
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
-use embassy_time::{Duration, Timer};
 use log::info;
+use tokio::select;
 
 use rs_matter::core::{BasicCommData, MATTER_PORT, Matter};
 use rs_matter::data_model::cluster_basic_information::BasicInfoConfig;
@@ -41,7 +38,6 @@ use rs_matter::persist::Psm;
 use rs_matter::respond::DefaultResponder;
 use rs_matter::transport::core::MATTER_SOCKET_BIND_ADDR;
 use rs_matter::utils::init::InitMaybeUninit;
-use rs_matter::utils::select::Coalesce;
 use rs_matter::utils::storage::pooled::PooledBuffers;
 
 use static_cell::StaticCell;
@@ -75,7 +71,8 @@ static SUBSCRIPTIONS: StaticCell<Subscriptions<3>> = StaticCell::new();
 
 static PSM: StaticCell<Psm<4096>> = StaticCell::new();
 
-fn main() -> Result<(), Error> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Error> {
     env_logger::init_from_env(
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
     );
@@ -125,14 +122,14 @@ fn main() -> Result<(), Error> {
 
     // Run the responder with up to 4 handlers (i.e. 4 exchanges can be handled simultaneously)
     // Clients trying to open more exchanges than the ones currently running will get "I'm busy, please try again later"
-    let mut respond = pin!(responder.run::<4, 4>());
+    let respond = pin!(responder.run::<4, 4>());
     //let mut respond = responder_fut(responder);
 
     // This is a sample code that simulates state changes triggered by the HAL
     // Changes will be properly communicated to the Matter controllers and other Matter apps (i.e. Google Home, Alexa), thanks to subscriptions
-    let mut device = pin!(async {
+    let device = pin!(async {
         loop {
-            Timer::after(Duration::from_secs(5)).await;
+            tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
 
             on_off.set(!on_off.get());
             subscriptions.notify_changed();
@@ -152,7 +149,7 @@ fn main() -> Result<(), Error> {
         core::mem::size_of_val(&matter.run(&socket, &socket, DiscoveryCapabilities::IP)),
     );
 
-    let mut transport = pin!(matter.run(&socket, &socket, DiscoveryCapabilities::IP));
+    let transport = pin!(matter.run(&socket, &socket, DiscoveryCapabilities::IP));
 
     // NOTE:
     // Replace with your own persister for e.g. `no_std` environments
@@ -168,14 +165,17 @@ fn main() -> Result<(), Error> {
 
     psm.load(&dir, matter)?;
 
-    let mut persist = pin!(psm.run(dir, matter));
+    let persist = pin!(psm.run(dir, matter));
 
-    // Combine all async tasks in a single one
-    let all = select4(&mut transport, &mut persist, &mut respond, &mut device);
+    // Poll all async tasks
+    select! {
+        _ = transport => {},
+        _ = persist => {},
+        _ = respond => {},
+        _ = device => {},
+    };
 
-    // NOTE:
-    // Replace with a different executor for e.g. `no_std` environments
-    futures_lite::future::block_on(all.coalesce())
+    unreachable!();
 }
 
 // #[inline(never)]

@@ -1044,12 +1044,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fastrand"
-version = "2.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37909eebbb50d72f9059c3b6d82c0463f2ff062c9e95845c43a6c9c0355411be"
-
-[[package]]
 name = "ff"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1125,10 +1119,7 @@ version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f5edaec856126859abb19ed65f39e90fea3a9574b9707f13539acf4abf7eb532"
 dependencies = [
- "fastrand",
  "futures-core",
- "futures-io",
- "parking",
  "pin-project-lite",
 ]
 
@@ -2229,17 +2220,15 @@ name = "sg-matter-bridge"
 version = "0.1.0"
 dependencies = [
  "async-io",
- "embassy-futures",
  "embassy-sync",
- "embassy-time",
  "embassy-time-queue-utils",
  "env_logger",
- "futures-lite",
  "log",
  "lwm2m",
  "rs-matter",
  "rs-matter-macros",
  "static_cell",
+ "tokio",
 ]
 
 [[package]]
