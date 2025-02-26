@@ -15,13 +15,8 @@
  *    limitations under the License.
  */
 
-use std::net::UdpSocket;
-use std::pin::pin;
-
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use log::info;
-use tokio::select;
-
 use rs_matter::core::{BasicCommData, MATTER_PORT, Matter};
 use rs_matter::data_model::cluster_basic_information::BasicInfoConfig;
 use rs_matter::data_model::cluster_on_off;
@@ -38,6 +33,9 @@ use rs_matter::persist::Psm;
 use rs_matter::respond::DefaultResponder;
 use rs_matter::transport::core::MATTER_SOCKET_BIND_ADDR;
 use rs_matter::utils::storage::pooled::PooledBuffers;
+use std::net::UdpSocket;
+use std::pin::pin;
+use tokio::select;
 
 mod dev_att;
 
@@ -64,13 +62,6 @@ static DEV_ATT: dev_att::HardCodedDevAtt = dev_att::HardCodedDevAtt::new();
 async fn main() -> Result<(), Error> {
     env_logger::init_from_env(
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
-    );
-
-    info!(
-        "Matter memory: Matter (BSS)={}B, IM Buffers (BSS)={}B, Subscriptions (BSS)={}B",
-        core::mem::size_of::<Matter>(),
-        core::mem::size_of::<PooledBuffers<10, NoopRawMutex, IMBuffer>>(),
-        core::mem::size_of::<Subscriptions<3>>()
     );
 
     let matter = Box::new(Matter::new(
@@ -108,16 +99,10 @@ async fn main() -> Result<(), Error> {
         &subscriptions,
         dm_handler,
     ));
-    info!(
-        "Responder memory: Responder (stack)={}B, Runner fut (stack)={}B",
-        core::mem::size_of_val(&responder),
-        core::mem::size_of_val(&responder.run::<4, 4>())
-    );
 
     // Run the responder with up to 4 handlers (i.e. 4 exchanges can be handled simultaneously)
     // Clients trying to open more exchanges than the ones currently running will get "I'm busy, please try again later"
     let respond = pin!(responder.run::<4, 4>());
-    //let mut respond = responder_fut(responder);
 
     // This is a sample code that simulates state changes triggered by the HAL
     // Changes will be properly communicated to the Matter controllers and other Matter apps (i.e. Google Home, Alexa), thanks to subscriptions
@@ -138,22 +123,11 @@ async fn main() -> Result<(), Error> {
     let socket = async_io::Async::<UdpSocket>::bind(MATTER_SOCKET_BIND_ADDR)?;
 
     // Run the Matter transport
-    info!(
-        "Transport memory: Transport fut (stack)={}B",
-        core::mem::size_of_val(&matter.run(&socket, &socket, DiscoveryCapabilities::IP)),
-    );
-
     let transport = pin!(matter.run(&socket, &socket, DiscoveryCapabilities::IP));
 
     // NOTE:
     // Replace with your own persister for e.g. `no_std` environments
     let mut psm = Box::new(Psm::<4096>::new());
-
-    info!(
-        "Persist memory: Persist (BSS)={}B, Persist fut (stack)={}B",
-        core::mem::size_of::<Psm<4096>>(),
-        core::mem::size_of_val(&psm.run(std::env::temp_dir().join("rs-matter"), &matter))
-    );
 
     let dir = std::env::temp_dir().join("rs-matter");
 
@@ -171,15 +145,6 @@ async fn main() -> Result<(), Error> {
 
     unreachable!();
 }
-
-// #[inline(never)]
-// pub fn responder_fut<const N: usize, B, T>(responder: &'static DefaultResponder<N, B, T>) -> Box<impl Future<Output = Result<(), Error>>>
-// where
-//     B: BufferAccess<IMBuffer>,
-//     T: DataModelHandler,
-// {
-//     Box::new(responder.run::<4, 4>())
-// }
 
 const NODE: Node<'static> = Node {
     id: 0,
