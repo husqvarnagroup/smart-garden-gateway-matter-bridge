@@ -37,10 +37,7 @@ use rs_matter::pairing::DiscoveryCapabilities;
 use rs_matter::persist::Psm;
 use rs_matter::respond::DefaultResponder;
 use rs_matter::transport::core::MATTER_SOCKET_BIND_ADDR;
-use rs_matter::utils::init::InitMaybeUninit;
 use rs_matter::utils::storage::pooled::PooledBuffers;
-
-use static_cell::StaticCell;
 
 mod dev_att;
 
@@ -63,14 +60,6 @@ static DEV_COMM: BasicCommData = BasicCommData {
 
 static DEV_ATT: dev_att::HardCodedDevAtt = dev_att::HardCodedDevAtt::new();
 
-static MATTER: StaticCell<Matter> = StaticCell::new();
-
-static BUFFERS: StaticCell<PooledBuffers<10, NoopRawMutex, IMBuffer>> = StaticCell::new();
-
-static SUBSCRIPTIONS: StaticCell<Subscriptions<3>> = StaticCell::new();
-
-static PSM: StaticCell<Psm<4096>> = StaticCell::new();
-
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
     env_logger::init_from_env(
@@ -84,7 +73,7 @@ async fn main() -> Result<(), Error> {
         core::mem::size_of::<Subscriptions<3>>()
     );
 
-    let matter = MATTER.uninit().init_with(Matter::init(
+    let matter = Box::new(Matter::new(
         &DEV_DET,
         DEV_COMM,
         &DEV_ATT,
@@ -100,20 +89,25 @@ async fn main() -> Result<(), Error> {
 
     info!("Matter initialized");
 
-    let buffers = BUFFERS.uninit().init_with(PooledBuffers::init(0));
+    let buffers = Box::new(PooledBuffers::<10, NoopRawMutex, IMBuffer>::new(0));
 
     info!("IM buffers initialized");
 
     let on_off = cluster_on_off::OnOffCluster::new(Dataver::new_rand(matter.rand()));
 
-    let subscriptions = SUBSCRIPTIONS.uninit().init_with(Subscriptions::init());
+    let subscriptions = Box::new(Subscriptions::<3>::new());
 
     // Assemble our Data Model handler by composing the predefined Root Endpoint handler with our custom On/Off clusters
-    let dm_handler = HandlerCompat(dm_handler(matter, &on_off));
+    let dm_handler = HandlerCompat(dm_handler(&matter, &on_off));
 
     // Create a default responder capable of handling up to 3 subscriptions
     // All other subscription requests will be turned down with "resource exhausted"
-    let responder = DefaultResponder::new(matter, buffers, subscriptions, dm_handler);
+    let responder = Box::new(DefaultResponder::new(
+        &matter,
+        &*buffers,
+        &subscriptions,
+        dm_handler,
+    ));
     info!(
         "Responder memory: Responder (stack)={}B, Runner fut (stack)={}B",
         core::mem::size_of_val(&responder),
@@ -153,19 +147,19 @@ async fn main() -> Result<(), Error> {
 
     // NOTE:
     // Replace with your own persister for e.g. `no_std` environments
-    let psm = PSM.uninit().init_with(Psm::init());
+    let mut psm = Box::new(Psm::<4096>::new());
 
     info!(
         "Persist memory: Persist (BSS)={}B, Persist fut (stack)={}B",
         core::mem::size_of::<Psm<4096>>(),
-        core::mem::size_of_val(&psm.run(std::env::temp_dir().join("rs-matter"), matter))
+        core::mem::size_of_val(&psm.run(std::env::temp_dir().join("rs-matter"), &matter))
     );
 
     let dir = std::env::temp_dir().join("rs-matter");
 
-    psm.load(&dir, matter)?;
+    psm.load(&dir, &matter)?;
 
-    let persist = pin!(psm.run(dir, matter));
+    let persist = pin!(psm.run(dir, &matter));
 
     // Poll all async tasks
     select! {
