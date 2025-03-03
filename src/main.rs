@@ -15,6 +15,15 @@
  *    limitations under the License.
  */
 
+mod data_model;
+mod dev_att;
+
+use crate::data_model::{
+    cluster_bridged_device_basic_information::CLUSTER as BRIDGE_CLUSTER,
+    device_types::{DEV_TYPE_AGGREGATOR_NODE, DEV_TYPE_BRIDGED_NODE},
+    dynamic_async_handler::DynamicAsyncMapHandler,
+    dynamic_async_node::DynamicAsyncNode,
+};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use log::info;
 use rs_matter::core::{BasicCommData, MATTER_PORT, Matter};
@@ -26,7 +35,6 @@ use rs_matter::data_model::objects::*;
 use rs_matter::data_model::root_endpoint;
 use rs_matter::data_model::subscriptions::Subscriptions;
 use rs_matter::data_model::system_model::descriptor;
-use rs_matter::error::Error;
 use rs_matter::mdns::MdnsService;
 use rs_matter::pairing::DiscoveryCapabilities;
 use rs_matter::persist::Psm;
@@ -35,9 +43,12 @@ use rs_matter::transport::core::MATTER_SOCKET_BIND_ADDR;
 use rs_matter::utils::storage::pooled::PooledBuffers;
 use std::net::UdpSocket;
 use std::pin::pin;
+use std::rc::Rc;
 use tokio::select;
 
-mod dev_att;
+const NUM_SUBSCRIPTIONS: usize = 20;
+const NUM_HANDLERS: usize = 20;
+const NUM_BUSY_HANDLERS: usize = 20;
 
 static DEV_DET: BasicInfoConfig = BasicInfoConfig {
     vid: 0xFFF1,
@@ -59,7 +70,7 @@ static DEV_COMM: BasicCommData = BasicCommData {
 static DEV_ATT: dev_att::HardCodedDevAtt = dev_att::HardCodedDevAtt::new();
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Error> {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init_from_env(
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
     );
@@ -84,38 +95,47 @@ async fn main() -> Result<(), Error> {
 
     info!("IM buffers initialized");
 
-    let on_off = cluster_on_off::OnOffCluster::new(Dataver::new_rand(matter.rand()));
+    // Root endpoint
+    let mut node = DynamicAsyncNode::new(
+        0,
+        vec![root_endpoint::endpoint(
+            0,
+            root_endpoint::OperNwType::Ethernet,
+        )],
+    );
 
-    let subscriptions = Box::new(Subscriptions::<3>::new());
+    // Assemble our Data Model handler
+    let root_handler = Rc::new(HandlerCompat(root_endpoint::eth_handler(0, matter.rand())));
+    let handler = DynamicAsyncMapHandler::new(root_handler);
 
-    // Assemble our Data Model handler by composing the predefined Root Endpoint handler with our custom On/Off clusters
-    let dm_handler = HandlerCompat(dm_handler(&matter, &on_off));
+    // Aggregator at endpoint 1
+    let ep_bridge = Endpoint {
+        id: 1,
+        device_types: &[DEV_TYPE_AGGREGATOR_NODE],
+        clusters: &[descriptor::CLUSTER],
+    };
+    let handler_bridge = Rc::new(HandlerCompat(
+        descriptor::DescriptorCluster::new_aggregator(Dataver::new_rand(matter.rand())),
+    ));
+    handler
+        .add(ep_bridge.id, descriptor::ID, handler_bridge)
+        .unwrap(); // XXX better error
+    node.add(ep_bridge).await.unwrap(); // XXX better error
 
-    // Create a default responder capable of handling up to 3 subscriptions
+    let subscriptions = Box::new(Subscriptions::<NUM_SUBSCRIPTIONS>::new());
+
+    // Create a responder capable of handling up to NUM_SUBSCRIPTIONS subscriptions
     // All other subscription requests will be turned down with "resource exhausted"
     let responder = Box::new(DefaultResponder::new(
         &matter,
         &*buffers,
         &subscriptions,
-        dm_handler,
+        (node.clone(), handler.clone()),
     ));
 
-    // Run the responder with up to 4 handlers (i.e. 4 exchanges can be handled simultaneously)
+    // Run the responder with up to NUM_RESPONDERS handlers (i.e. 4 exchanges can be handled simultaneously)
     // Clients trying to open more exchanges than the ones currently running will get "I'm busy, please try again later"
-    let respond = pin!(responder.run::<4, 4>());
-
-    // This is a sample code that simulates state changes triggered by the HAL
-    // Changes will be properly communicated to the Matter controllers and other Matter apps (i.e. Google Home, Alexa), thanks to subscriptions
-    let device = pin!(async {
-        loop {
-            tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
-
-            on_off.set(!on_off.get());
-            subscriptions.notify_changed();
-
-            info!("Lamp toggled");
-        }
-    });
+    let respond = pin!(responder.run::<NUM_HANDLERS, NUM_BUSY_HANDLERS>());
 
     // NOTE:
     // When using a custom UDP stack (e.g. for `no_std` environments), replace with a UDP socket bind for your custom UDP stack
@@ -135,6 +155,10 @@ async fn main() -> Result<(), Error> {
 
     let persist = pin!(psm.run(dir, &matter));
 
+    let device = add_device(&matter, &handler, &mut node, &subscriptions)
+        .await
+        .unwrap(); // XXX better error
+
     // Poll all async tasks
     select! {
         _ = transport => {},
@@ -146,30 +170,41 @@ async fn main() -> Result<(), Error> {
     unreachable!();
 }
 
-const NODE: Node<'static> = Node {
-    id: 0,
-    endpoints: &[
-        root_endpoint::endpoint(0, root_endpoint::OperNwType::Ethernet),
-        Endpoint {
-            id: 1,
-            device_types: &[DEV_TYPE_ON_OFF_LIGHT],
-            clusters: &[descriptor::CLUSTER, cluster_on_off::CLUSTER],
-        },
-    ],
-};
-
-fn dm_handler<'a>(
+async fn add_device<'a, const N: usize>(
     matter: &'a Matter<'a>,
-    on_off: &'a cluster_on_off::OnOffCluster,
-) -> impl Metadata + NonBlockingHandler + 'a {
-    (
-        NODE,
-        root_endpoint::eth_handler(0, matter.rand())
-            .chain(
-                1,
-                descriptor::ID,
-                descriptor::DescriptorCluster::new(Dataver::new_rand(matter.rand())),
-            )
-            .chain(1, cluster_on_off::ID, on_off),
-    )
+    handler: &'a DynamicAsyncMapHandler,
+    node: &'a mut DynamicAsyncNode<'a>,
+    subscriptions: &'a Subscriptions<N>,
+) -> Result<std::pin::Pin<Box<dyn Future<Output = ()> + 'a>>, ()> {
+    // Add device
+    let ep_light = Endpoint {
+        id: 2,
+        device_types: &[DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_BRIDGED_NODE],
+        clusters: &[descriptor::CLUSTER, BRIDGE_CLUSTER, cluster_on_off::CLUSTER],
+    };
+    let on_off = Rc::new(HandlerCompat(cluster_on_off::OnOffCluster::new(
+        Dataver::new_rand(matter.rand()),
+    )));
+    handler.add(
+        ep_light.id,
+        descriptor::ID,
+        Rc::new(HandlerCompat(descriptor::DescriptorCluster::new(
+            Dataver::new_rand(matter.rand()),
+        ))),
+    )?; // XXX better error
+    handler.add(2, cluster_on_off::ID, on_off.clone()).unwrap();
+    node.add(ep_light).await?; // XXX better error
+
+    // This is a sample code that simulates state changes triggered by the HAL
+    // Changes will be properly communicated to the Matter controllers and other Matter apps (i.e. Google Home, Alexa), thanks to subscriptions
+    Ok(Box::pin(async move {
+        loop {
+            tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+
+            on_off.0.set(!on_off.0.get());
+            subscriptions.notify_changed();
+
+            info!("Lamp toggled");
+        }
+    }))
 }

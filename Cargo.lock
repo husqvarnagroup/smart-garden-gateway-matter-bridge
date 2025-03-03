@@ -2220,13 +2220,16 @@ name = "sg-matter-bridge"
 version = "0.1.0"
 dependencies = [
  "async-io",
+ "async-trait",
  "embassy-sync",
  "embassy-time-queue-utils",
  "env_logger",
+ "heapless",
  "log",
  "lwm2m",
  "rs-matter",
  "rs-matter-macros",
+ "strum",
  "tokio",
 ]
 
