@@ -19,7 +19,8 @@ mod data_model;
 mod dev_att;
 
 use crate::data_model::{
-    cluster_bridged_device_basic_information::CLUSTER as BRIDGE_CLUSTER,
+    cluster_bridged_device_basic_information,
+    cluster_bridged_device_basic_information::{CLUSTER as BRIDGE_CLUSTER, OwnedBasicInfoConfig},
     device_types::{DEV_TYPE_AGGREGATOR_NODE, DEV_TYPE_BRIDGED_NODE},
     dynamic_async_handler::DynamicAsyncMapHandler,
     dynamic_async_node::DynamicAsyncNode,
@@ -205,7 +206,7 @@ async fn add_device<'a, const N: usize>(
     node: &'a mut DynamicAsyncNode<'a>,
     subscriptions: &'a Subscriptions<N>,
 ) -> Result<std::pin::Pin<Box<dyn Future<Output = ()> + 'a>>, ()> {
-    const NUM_DEVICES: EndptId = 3;
+    const NUM_DEVICES: EndptId = 6;
     let base_id = 2;
     let part_ids = (base_id + 1)..=(base_id + NUM_DEVICES);
 
@@ -215,13 +216,34 @@ async fn add_device<'a, const N: usize>(
         device_types: &[DEV_TYPE_BRIDGED_NODE],
         clusters: &[descriptor::CLUSTER, BRIDGE_CLUSTER],
     };
+
     let parts_matcher = ComposedPartsMatcher::from_iter(part_ids.clone());
     let parts_matcher = Box::leak(Box::new(parts_matcher)); // XXX no leak
-    let handler_composed = Rc::new(HandlerCompat(descriptor::DescriptorCluster::new_matching(
+    let handler_descriptor = Rc::new(HandlerCompat(descriptor::DescriptorCluster::new_matching(
         Dataver::new_rand(matter.rand()),
         parts_matcher,
     )));
-    handler.add(ep_composed.id, descriptor::ID, handler_composed)?; // XXX better error
+    handler.add(ep_composed.id, descriptor::ID, handler_descriptor)?; // XXX better error
+
+    let bridged_info = OwnedBasicInfoConfig {
+        sw_ver_str: "asdf".to_string(),
+        serial_no: "xyz".to_string(),
+        vendor_name: "abc".to_string(),
+        product_name: "def".to_string(),
+        ..Default::default()
+    };
+    let handler_bridged = Rc::new(HandlerCompat(
+        cluster_bridged_device_basic_information::BridgedDeviceBasicInfoCluster::new_with_info(
+            Dataver::new_rand(matter.rand()),
+            bridged_info,
+        ),
+    ));
+    handler.add(
+        ep_composed.id,
+        cluster_bridged_device_basic_information::ID,
+        handler_bridged,
+    )?; // XXX better error
+
     node.add(ep_composed).await?; // XXX better error
 
     // Add devices
