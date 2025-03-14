@@ -35,12 +35,14 @@ use rs_matter::data_model::objects::*;
 use rs_matter::data_model::root_endpoint;
 use rs_matter::data_model::subscriptions::Subscriptions;
 use rs_matter::data_model::system_model::descriptor;
+use rs_matter::data_model::system_model::descriptor::PartsMatcher;
 use rs_matter::mdns::MdnsService;
 use rs_matter::pairing::DiscoveryCapabilities;
 use rs_matter::persist::Psm;
 use rs_matter::respond::DefaultResponder;
 use rs_matter::transport::core::MATTER_SOCKET_BIND_ADDR;
 use rs_matter::utils::storage::pooled::PooledBuffers;
+use std::collections::HashSet;
 use std::net::UdpSocket;
 use std::pin::pin;
 use std::rc::Rc;
@@ -170,41 +172,91 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     unreachable!();
 }
 
+#[derive(Debug)]
+struct ComposedPartsMatcher {
+    parts: HashSet<EndptId>,
+}
+
+impl<const N: usize> From<[EndptId; N]> for ComposedPartsMatcher {
+    fn from(arr: [EndptId; N]) -> Self {
+        Self {
+            parts: HashSet::from(arr),
+        }
+    }
+}
+
+impl FromIterator<EndptId> for ComposedPartsMatcher {
+    fn from_iter<T: IntoIterator<Item = EndptId>>(iter: T) -> Self {
+        Self {
+            parts: HashSet::from_iter(iter),
+        }
+    }
+}
+
+impl PartsMatcher for ComposedPartsMatcher {
+    fn describe(&self, _: EndptId, endpoint: EndptId) -> bool {
+        self.parts.contains(&endpoint)
+    }
+}
+
 async fn add_device<'a, const N: usize>(
     matter: &'a Matter<'a>,
     handler: &'a DynamicAsyncMapHandler,
     node: &'a mut DynamicAsyncNode<'a>,
     subscriptions: &'a Subscriptions<N>,
 ) -> Result<std::pin::Pin<Box<dyn Future<Output = ()> + 'a>>, ()> {
-    // Add device
-    let ep_light = Endpoint {
-        id: 2,
-        device_types: &[DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_BRIDGED_NODE],
-        clusters: &[descriptor::CLUSTER, BRIDGE_CLUSTER, cluster_on_off::CLUSTER],
+    const NUM_DEVICES: EndptId = 3;
+    let base_id = 2;
+    let part_ids = (base_id + 1)..=(base_id + NUM_DEVICES);
+
+    // Composed device at endpoint 2
+    let ep_composed = Endpoint {
+        id: base_id,
+        device_types: &[DEV_TYPE_BRIDGED_NODE],
+        clusters: &[descriptor::CLUSTER, BRIDGE_CLUSTER],
     };
-    let on_off = Rc::new(HandlerCompat(cluster_on_off::OnOffCluster::new(
+    let parts_matcher = ComposedPartsMatcher::from_iter(part_ids.clone());
+    let parts_matcher = Box::leak(Box::new(parts_matcher)); // XXX no leak
+    let handler_composed = Rc::new(HandlerCompat(descriptor::DescriptorCluster::new_matching(
         Dataver::new_rand(matter.rand()),
+        parts_matcher,
     )));
-    handler.add(
-        ep_light.id,
-        descriptor::ID,
-        Rc::new(HandlerCompat(descriptor::DescriptorCluster::new(
+    handler.add(ep_composed.id, descriptor::ID, handler_composed)?; // XXX better error
+    node.add(ep_composed).await?; // XXX better error
+
+    // Add devices
+    let mut on_offs = Vec::new();
+    for id in part_ids {
+        let ep_light = Endpoint {
+            id,
+            device_types: &[DEV_TYPE_ON_OFF_LIGHT],
+            clusters: &[cluster_on_off::CLUSTER],
+        };
+        let on_off = Rc::new(HandlerCompat(cluster_on_off::OnOffCluster::new(
             Dataver::new_rand(matter.rand()),
-        ))),
-    )?; // XXX better error
-    handler.add(2, cluster_on_off::ID, on_off.clone()).unwrap();
-    node.add(ep_light).await?; // XXX better error
+        )));
+        handler.add(
+            id,
+            descriptor::ID,
+            Rc::new(HandlerCompat(descriptor::DescriptorCluster::new(
+                Dataver::new_rand(matter.rand()),
+            ))),
+        )?; // XXX better error
+        handler.add(id, cluster_on_off::ID, on_off.clone())?;
+        node.add(ep_light).await?; // XXX better error
+        on_offs.push(on_off);
+    }
 
     // This is a sample code that simulates state changes triggered by the HAL
     // Changes will be properly communicated to the Matter controllers and other Matter apps (i.e. Google Home, Alexa), thanks to subscriptions
     Ok(Box::pin(async move {
         loop {
-            tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
-
-            on_off.0.set(!on_off.0.get());
-            subscriptions.notify_changed();
-
-            info!("Lamp toggled");
+            for (i, on_off) in on_offs.iter().enumerate() {
+                tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                on_off.0.set(!on_off.0.get());
+                subscriptions.notify_changed();
+                info!("Lamp {i} toggled");
+            }
         }
     }))
 }
