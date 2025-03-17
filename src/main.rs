@@ -99,7 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("IM buffers initialized");
 
     // Root endpoint
-    let mut node = DynamicAsyncNode::new(
+    let mut root_node = DynamicAsyncNode::new(
         0,
         vec![root_endpoint::endpoint(
             0,
@@ -112,18 +112,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let handler = DynamicAsyncMapHandler::new(root_handler);
 
     // Aggregator at endpoint 1
-    let ep_bridge = Endpoint {
+    let ep_aggregator = Endpoint {
         id: 1,
         device_types: &[DEV_TYPE_AGGREGATOR_NODE],
         clusters: &[descriptor::CLUSTER],
     };
-    let handler_bridge = Rc::new(HandlerCompat(
+    let handler_aggregator = Rc::new(HandlerCompat(
         descriptor::DescriptorCluster::new_aggregator(Dataver::new_rand(matter.rand())),
     ));
     handler
-        .add(ep_bridge.id, descriptor::ID, handler_bridge)
+        .add(ep_aggregator.id, descriptor::ID, handler_aggregator)
         .unwrap(); // XXX better error
-    node.add(ep_bridge).await.unwrap(); // XXX better error
+    root_node.add(ep_aggregator).await.unwrap(); // XXX better error
 
     let subscriptions = Box::new(Subscriptions::<NUM_SUBSCRIPTIONS>::new());
 
@@ -133,7 +133,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &matter,
         &*buffers,
         &subscriptions,
-        (node.clone(), handler.clone()),
+        (root_node.clone(), handler.clone()),
     ));
 
     // Run the responder with up to NUM_RESPONDERS handlers (i.e. 4 exchanges can be handled simultaneously)
@@ -158,7 +158,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let persist = pin!(psm.run(dir, &matter));
 
-    let device = add_device(&matter, &handler, &mut node, &subscriptions)
+    let device = add_device(&matter, &handler, &mut root_node, &subscriptions)
         .await
         .unwrap(); // XXX better error
 
@@ -218,7 +218,7 @@ async fn add_device<'a, const N: usize>(
     };
 
     let parts_matcher = ComposedPartsMatcher::from_iter(part_ids.clone());
-    let parts_matcher = Box::leak(Box::new(parts_matcher)); // XXX no leak
+    let parts_matcher = Box::leak(Box::new(parts_matcher)); // TODO no leak
     let handler_descriptor = Rc::new(HandlerCompat(descriptor::DescriptorCluster::new_matching(
         Dataver::new_rand(matter.rand()),
         parts_matcher,
