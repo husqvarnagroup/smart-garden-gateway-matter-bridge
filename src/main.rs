@@ -15,6 +15,7 @@
  *    limitations under the License.
  */
 
+mod bnw;
 mod data_model;
 mod dev_att;
 
@@ -162,12 +163,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .unwrap(); // XXX better error
 
+    let bridge = bnw::bridge::bridge().await?;
+
     // Poll all async tasks
     select! {
         _ = transport => {},
         _ = persist => {},
         _ = respond => {},
         _ = device => {},
+        _ = bridge => {},
     };
 
     unreachable!();

@@ -10,8 +10,9 @@ embassy-sync = "0.6"
 embassy-time-queue-utils = { version = "0.1", features = ["generic-queue-64"] }
 env_logger = "0.11"
 heapless = "0.8"
-log = { version = "0.4", features = ["max_level_debug", "release_max_level_debug"] }
+log = "0.4"
 strum = { version = "0.26", features = ["derive"], default-features = false }
+thiserror = "2.0"
 tokio = { version = "1.43.0", features = ["macros"] }
 
 [dependencies.lwm2m]
