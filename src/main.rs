@@ -163,7 +163,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .unwrap(); // XXX better error
 
-    let bridge = bnw::bridge::bridge().await?;
+    let (bridge, bridge_handler) =
+        bnw::bridge::bridge(|x| Box::pin(async move { println!("Event: {:?}", x) })).await?;
+
+    let my_loop = async {
+        loop {
+            tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
+            log::debug!(
+                "Known devices: {:?}",
+                bridge_handler.devices.borrow().keys()
+            );
+        }
+    };
 
     // Poll all async tasks
     select! {
@@ -172,7 +183,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ = respond => {},
         _ = device => {},
         _ = bridge => {},
-    };
+        _ = my_loop => {},
+    }
 
     unreachable!();
 }

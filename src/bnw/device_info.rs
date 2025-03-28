@@ -15,9 +15,11 @@ pub enum DeviceInfoError {
     Other(#[from] Box<dyn std::error::Error>),
 }
 
+pub type DeviceId = String;
+
 #[derive(Debug)]
 pub struct SgDevice {
-    pub id: String,
+    pub id: DeviceId,
     // TODO: add more fields
 }
 

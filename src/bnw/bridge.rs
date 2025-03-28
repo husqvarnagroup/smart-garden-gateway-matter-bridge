@@ -1,11 +1,34 @@
-use crate::bnw::device_info;
+use crate::bnw::device_info::{self, DeviceId, SgDevice};
 use lwm2m::{LWM2MSERVER_URL_PREFIX, Message, consumer::BnwConsumer};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::pin::Pin;
+use std::rc::Rc;
 use tokio::sync::mpsc;
 
 const MESSAGE_BUFFER_SIZE: usize = 5;
 
-pub async fn bridge()
--> Result<std::pin::Pin<Box<dyn Future<Output = ()>>>, Box<dyn std::error::Error>> {
+#[derive(Debug, PartialEq)]
+pub enum BridgeEvent {
+    DeviceIncluded(DeviceId),
+    DeviceExcluded(DeviceId),
+}
+
+type BridgeFuture = Pin<Box<dyn Future<Output = ()>>>;
+
+#[derive(Clone)]
+pub struct BridgeHandler {
+    // TODO not pub?
+    pub consumer: BnwConsumer,
+    pub devices: Rc<RefCell<HashMap<DeviceId, SgDevice>>>,
+}
+
+pub async fn bridge<F>(
+    event_callback: F,
+) -> Result<(BridgeFuture, BridgeHandler), Box<dyn std::error::Error>>
+where
+    F: Fn(BridgeEvent) -> Pin<Box<dyn Future<Output = ()>>> + Clone + 'static,
+{
     let (tx, rx) = mpsc::channel(MESSAGE_BUFFER_SIZE);
     let consumer = BnwConsumer::new(LWM2MSERVER_URL_PREFIX, move |messages| {
         let tx = tx.clone();
@@ -17,20 +40,44 @@ pub async fn bridge()
     log::info!("Getting initial Device Infos");
     let device_infos = device_info::get_device_infos(&consumer).await?;
     log::info!("Device Infos: {:?}", device_infos);
+    let device_infos: HashMap<DeviceId, SgDevice> = device_infos
+        .into_iter()
+        .map(|device| (device.id.clone(), device))
+        .collect();
 
-    Ok(Box::pin(async move {
-        let mut rx = rx;
-        let _consumer = consumer;
-        loop {
-            let messages = rx.recv().await.unwrap();
-            for message in &messages {
-                handle_message(message)
+    let bridge_handler = BridgeHandler {
+        consumer,
+        devices: Rc::new(RefCell::new(device_infos)),
+    };
+    let bridge_handler_clone = bridge_handler.clone();
+
+    Ok((
+        Box::pin(async move {
+            let mut rx = rx;
+            loop {
+                let messages = rx.recv().await.unwrap();
+                for message in &messages {
+                    handle_message(
+                        bridge_handler.devices.clone(),
+                        event_callback.clone(),
+                        message,
+                    )
+                    .await
+                }
             }
-        }
-    }))
+        }),
+        bridge_handler_clone,
+    ))
 }
 
-fn handle_message(message: &Message) {
+async fn handle_message<F, G>(
+    devices: Rc<RefCell<HashMap<DeviceId, SgDevice>>>,
+    event_callback: F,
+    message: &Message,
+) where
+    F: Fn(BridgeEvent) -> G,
+    G: Future<Output = ()>,
+{
     use lwm2m::{
         Entity, EntityKind, Method, OwnedMetadata, Payload, PayloadWithUrn, Payloads, Source,
         ValueData,
@@ -77,7 +124,20 @@ fn handle_message(message: &Message) {
                 log::error!("Missing identifier in includable_device update message");
                 return;
             };
-            handle_device_included(identifier);
+            let device = SgDevice {
+                id: identifier.to_string(),
+            };
+            if devices
+                .borrow_mut()
+                .insert(identifier.to_string(), device)
+                .is_some()
+            {
+                log::warn!(
+                    "Device {} was already present while inserting and was replaced",
+                    identifier
+                );
+            }
+            event_callback(BridgeEvent::DeviceIncluded(identifier.to_string())).await;
         }
         Message {
             operation: Method::Delete,
@@ -94,7 +154,10 @@ fn handle_message(message: &Message) {
                 }),
             success: None,
         } if path.as_os_str().is_empty() && source == "lwm2mserver" => {
-            handle_device_excluded(device);
+            if devices.borrow_mut().remove(device).is_none() {
+                log::warn!("Device {} not found in devices while removing", device);
+            }
+            event_callback(BridgeEvent::DeviceExcluded(device.to_string())).await;
         }
         _ => {
             log::info!("unhandled message {:?}", message);
@@ -102,74 +165,84 @@ fn handle_message(message: &Message) {
     }
 }
 
-#[cfg(not(test))]
-fn handle_device_included(identifier: &str) {
-    log::info!("Device included: {}", identifier);
-}
-
-#[cfg(not(test))]
-fn handle_device_excluded(device: &str) {
-    log::info!("Device excluded: {}", device);
-}
-
-#[cfg(test)]
-// mock implementation for tests
-fn handle_device_included(identifier: &str) {
-    tests::MOCK_DATA
-        .lock()
-        .unwrap()
-        .push((tests::Action::Included, identifier.to_string()));
-}
-
-#[cfg(test)]
-// mock implementation for tests
-fn handle_device_excluded(device: &str) {
-    tests::MOCK_DATA
-        .lock()
-        .unwrap()
-        .push((tests::Action::Excluded, device.to_string()));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    pub(super) static MOCK_DATA: Mutex<Vec<(Action, String)>> = Mutex::new(Vec::new());
+    static MOCK_DATA: Mutex<Vec<BridgeEvent>> = Mutex::new(Vec::new());
 
-    #[derive(Debug, PartialEq)]
-    pub(super) enum Action {
-        Included,
-        Excluded,
+    async fn mock_event_handler(bridge_event: BridgeEvent) {
+        MOCK_DATA.lock().unwrap().push(bridge_event);
     }
 
-    #[test]
-    fn test_included_message() {
+    fn create_mock_devices() -> Rc<RefCell<HashMap<DeviceId, SgDevice>>> {
+        Rc::new(RefCell::new(HashMap::from([
+            (
+                "301400000000004000000023".to_string(),
+                SgDevice {
+                    id: "301400000000004000000023".to_string(),
+                },
+            ),
+            (
+                "301400000000004000000042".to_string(),
+                SgDevice {
+                    id: "301400000000004000000042".to_string(),
+                },
+            ),
+        ])))
+    }
+
+    #[tokio::test]
+    async fn test_included_message() {
         const MSG: &str = r#"{"op":"update","entity":{"service":"lwm2mserver","path":"includable_device/1"},"payload":{"identifier":{"vs":"301400000000004000000007","ts":1743084391},"protocol":{"vi":1,"ts":1743084391},"inclusion_started":{"vb":true,"ts":1743084391},"inclusion_completed":{"vb":true,"ts":1743084391},"inclusion_error":{"vi":0,"ts":1743084391},"_urn":"urn:oma:lwm2m:x:28170:0.1"},"metadata":{"source":"lwm2mserver","sequence":31}}"#;
         let message = Message::try_from_json_str(MSG);
         assert!(message.is_ok(), "{}", message.unwrap_err());
+
+        let devices = create_mock_devices();
         let num = MOCK_DATA.lock().unwrap().len();
-        handle_message(&message.unwrap());
+
+        handle_message(devices.clone(), mock_event_handler, &message.unwrap()).await;
+
         let mock_data = MOCK_DATA.lock().unwrap();
         assert_eq!(mock_data.len(), num + 1);
         assert_eq!(
             mock_data[num],
-            (Action::Included, "301400000000004000000007".to_string())
+            BridgeEvent::DeviceIncluded("301400000000004000000007".to_string())
+        );
+
+        let mut d = devices.borrow().keys().cloned().collect::<Vec<_>>();
+        d.sort();
+        assert_eq!(
+            d,
+            vec![
+                "301400000000004000000007",
+                "301400000000004000000023",
+                "301400000000004000000042"
+            ]
         );
     }
 
-    #[test]
-    fn test_excluded_message() {
+    #[tokio::test]
+    async fn test_excluded_message() {
         const MSG: &str = r#"{"op":"delete","entity":{"device":"301400000000004000000023","path":""},"metadata":{"source":"lwm2mserver","sequence":10}}"#;
         let message = Message::try_from_json_str(MSG);
         assert!(message.is_ok(), "{}", message.unwrap_err());
+
+        let devices = create_mock_devices();
         let num = MOCK_DATA.lock().unwrap().len();
-        handle_message(&message.unwrap());
+
+        handle_message(devices.clone(), mock_event_handler, &message.unwrap()).await;
+
         let mock_data = MOCK_DATA.lock().unwrap();
         assert_eq!(mock_data.len(), num + 1);
         assert_eq!(
             mock_data[num],
-            (Action::Excluded, "301400000000004000000023".to_string())
+            BridgeEvent::DeviceExcluded("301400000000004000000023".to_string())
         );
+
+        let mut d = devices.borrow().keys().cloned().collect::<Vec<_>>();
+        d.sort();
+        assert_eq!(d, vec!["301400000000004000000042"]);
     }
 }
