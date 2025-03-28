@@ -172,6 +172,16 @@ mod tests {
 
     static MOCK_DATA: Mutex<Vec<BridgeEvent>> = Mutex::new(Vec::new());
 
+    fn reset_mock_data() {
+        match MOCK_DATA.lock() {
+            Ok(mut data) => data.clear(),
+            Err(mut e) => {
+                e.get_mut().clear();
+                MOCK_DATA.clear_poison();
+            }
+        }
+    }
+
     async fn mock_event_handler(bridge_event: BridgeEvent) {
         MOCK_DATA.lock().unwrap().push(bridge_event);
     }
@@ -199,16 +209,17 @@ mod tests {
         let message = Message::try_from_json_str(MSG);
         assert!(message.is_ok(), "{}", message.unwrap_err());
 
+        reset_mock_data();
         let devices = create_mock_devices();
-        let num = MOCK_DATA.lock().unwrap().len();
 
         handle_message(devices.clone(), mock_event_handler, &message.unwrap()).await;
 
         let mock_data = MOCK_DATA.lock().unwrap();
-        assert_eq!(mock_data.len(), num + 1);
         assert_eq!(
-            mock_data[num],
-            BridgeEvent::DeviceIncluded("301400000000004000000007".to_string())
+            mock_data[..],
+            [BridgeEvent::DeviceIncluded(
+                "301400000000004000000007".to_string()
+            )]
         );
 
         let mut d = devices.borrow().keys().cloned().collect::<Vec<_>>();
@@ -229,16 +240,17 @@ mod tests {
         let message = Message::try_from_json_str(MSG);
         assert!(message.is_ok(), "{}", message.unwrap_err());
 
+        reset_mock_data();
         let devices = create_mock_devices();
-        let num = MOCK_DATA.lock().unwrap().len();
 
         handle_message(devices.clone(), mock_event_handler, &message.unwrap()).await;
 
         let mock_data = MOCK_DATA.lock().unwrap();
-        assert_eq!(mock_data.len(), num + 1);
         assert_eq!(
-            mock_data[num],
-            BridgeEvent::DeviceExcluded("301400000000004000000023".to_string())
+            mock_data[..],
+            [BridgeEvent::DeviceExcluded(
+                "301400000000004000000023".to_string()
+            )]
         );
 
         let mut d = devices.borrow().keys().cloned().collect::<Vec<_>>();
