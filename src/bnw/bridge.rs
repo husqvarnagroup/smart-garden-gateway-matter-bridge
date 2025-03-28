@@ -54,6 +54,9 @@ where
     Ok((
         Box::pin(async move {
             let mut rx = rx;
+            // Hold a reference to the bridge handler in this future to keep the subscription open
+            // also when the separately returned bridge_handler is dropped.
+            let bridge_handler = bridge_handler;
             loop {
                 let messages = rx.recv().await.unwrap();
                 for message in &messages {
