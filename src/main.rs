@@ -47,7 +47,6 @@ use rs_matter::transport::core::MATTER_SOCKET_BIND_ADDR;
 use rs_matter::utils::storage::pooled::PooledBuffers;
 use std::collections::{HashMap, HashSet};
 use std::net::UdpSocket;
-use std::pin::pin;
 use std::rc::Rc;
 use tokio::select;
 use tokio_util::sync::CancellationToken;
@@ -86,7 +85,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
     );
 
-    let matter = Box::new(Matter::new(
+    // XXX leak is not so dramatic here
+    let matter = Box::leak(Box::new(Matter::new(
         &DEV_DET,
         DEV_COMM,
         &DEV_ATT,
@@ -96,13 +96,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         rs_matter::utils::epoch::sys_epoch,
         rs_matter::utils::rand::sys_rand,
         MATTER_PORT,
-    ));
+    )));
 
     matter.initialize_transport_buffers()?;
 
     info!("Matter initialized");
 
-    let buffers = Box::new(PooledBuffers::<10, NoopRawMutex, IMBuffer>::new(0));
+    // XXX leak is not so dramatic here
+    let buffers = Box::leak(Box::new(PooledBuffers::<10, NoopRawMutex, IMBuffer>::new(
+        0,
+    )));
 
     info!("IM buffers initialized");
 
@@ -133,38 +136,45 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap(); // XXX better error
     root_node.add(ep_aggregator).await.unwrap(); // XXX better error
 
-    let subscriptions = Rc::new(Subscriptions::<NUM_SUBSCRIPTIONS>::new());
+    // XXX leak is not so dramatic here
+    let subscriptions = Box::leak(Box::new(Subscriptions::<NUM_SUBSCRIPTIONS>::new()));
 
     // Create a responder capable of handling up to NUM_SUBSCRIPTIONS subscriptions
     // All other subscription requests will be turned down with "resource exhausted"
-    let responder = Box::new(DefaultResponder::new(
-        &matter,
-        &*buffers,
-        &subscriptions,
+    // XXX leak is not so dramatic here
+    let responder = Box::leak(Box::new(DefaultResponder::new(
+        matter,
+        buffers,
+        &*subscriptions,
         (root_node.clone(), handler.clone()),
-    ));
+    )));
 
     // Run the responder with up to NUM_RESPONDERS handlers (i.e. 4 exchanges can be handled simultaneously)
     // Clients trying to open more exchanges than the ones currently running will get "I'm busy, please try again later"
-    let respond = pin!(responder.run::<NUM_HANDLERS, NUM_BUSY_HANDLERS>());
+    tokio::task::spawn_local(responder.run::<NUM_HANDLERS, NUM_BUSY_HANDLERS>());
 
     // NOTE:
     // When using a custom UDP stack (e.g. for `no_std` environments), replace with a UDP socket bind for your custom UDP stack
     // The returned socket should be splittable into two halves, where each half implements `UdpSend` and `UdpReceive` respectively
-    let socket = async_io::Async::<UdpSocket>::bind(MATTER_SOCKET_BIND_ADDR)?;
+    // XXX leak is not so dramatic here
+    let socket = Box::leak(Box::new(async_io::Async::<UdpSocket>::bind(
+        MATTER_SOCKET_BIND_ADDR,
+    )?));
 
     // Run the Matter transport
-    let transport = pin!(matter.run(&socket, &socket, DiscoveryCapabilities::IP));
+    tokio::task::spawn_local(matter.run(&*socket, &*socket, DiscoveryCapabilities::IP));
 
     // NOTE:
     // Replace with your own persister for e.g. `no_std` environments
-    let mut psm = Box::new(Psm::<4096>::new());
+    // XXX leak is not so dramatic here
+    let psm = Box::leak(Box::new(Psm::<4096>::new()));
 
     let dir = std::env::temp_dir().join("rs-matter");
 
-    psm.load(&dir, &matter)?;
+    psm.load(&dir, matter)?;
 
-    let persist = pin!(psm.run(dir, &matter));
+    // Run the persister
+    tokio::task::spawn_local(psm.run(dir, matter));
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let (bnw_bridge, bnw_bridge_handler) = bnw::bridge::bridge(move |e| {
@@ -174,86 +184,72 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
     })
     .await?;
+    tokio::task::spawn_local(bnw_bridge);
 
-    let bnw_bridge_loop = async {
-        let mut device_task_handlers = HashMap::new();
-        let mut base_id = 2;
+    let mut device_task_handlers = HashMap::new();
+    let mut base_id = 2;
 
-        // add initial devices
-        let device_infos: Vec<_> = bnw_bridge_handler
-            .devices
-            .borrow()
-            .values()
-            .cloned()
-            .collect();
-        for device_info in device_infos {
-            add_device(
-                &matter,
-                handler.clone(),
-                &mut root_node,
-                subscriptions.clone(),
-                &mut base_id,
-                &device_info,
-                &mut device_task_handlers,
-            )
-            .await
-            .unwrap(); // XXX better error
-        }
+    // add initial devices
+    let device_infos: Vec<_> = bnw_bridge_handler
+        .devices
+        .borrow()
+        .values()
+        .cloned()
+        .collect();
+    for device_info in device_infos {
+        add_device(
+            matter,
+            handler.clone(),
+            &mut root_node,
+            subscriptions,
+            &mut base_id,
+            &device_info,
+            &mut device_task_handlers,
+        )
+        .await
+        .unwrap(); // XXX better error
+    }
 
+    let devices = bnw_bridge_handler.devices.clone();
+    tokio::task::spawn_local(async move {
         loop {
-            let timer = tokio::time::sleep(tokio::time::Duration::from_secs(10));
-            select! {
-                received = rx.recv() => {
-                    match received {
-                        Some(bnw::bridge::BridgeEvent::DeviceIncluded(device_id)) => {
-                            let device_info = bnw_bridge_handler.devices.borrow()[&device_id].clone(); // handle missing
-                            add_device(
-                                &matter,
-                                handler.clone(),
-                                &mut root_node,
-                                subscriptions.clone(),
-                                &mut base_id,
-                                &device_info,
-                                &mut device_task_handlers,
-                            )
-                            .await
-                            .unwrap(); // XXX better error
-                        }
-                        Some(bnw::bridge::BridgeEvent::DeviceExcluded(device_id)) => {
-                            remove_device(
-                                handler.clone(),
-                                &mut root_node,
-                                subscriptions.clone(),
-                                device_id,
-                                &mut device_task_handlers,
-                            )
-                            .await
-                            .unwrap(); // XXX better error;
-                        }
-                        None => {
-                            log::error!("Channel closed");
-                            break;
-                        }
-                    };
-                },
-                _ = timer => {
-                    // TODO: not the best way, timer is always cancelled
-                    log::debug!(
-                        "Known devices: {:?}",
-                        bnw_bridge_handler.devices.borrow().keys()
-                    );
-                }
-            }
+            tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
+            log::debug!("Known devices: {:?}", devices.borrow().keys());
         }
-    };
+    });
 
-    // Poll all async tasks
-    select! {
-        _ = transport => {},
-        _ = persist => {},
-        _ = respond => {},
-        _ = bnw_bridge => {},
-        _ = bnw_bridge_loop => {},
+    loop {
+        match rx.recv().await {
+            Some(bnw::bridge::BridgeEvent::DeviceIncluded(device_id)) => {
+                let device_info = bnw_bridge_handler.devices.borrow()[&device_id].clone(); // handle missing
+                add_device(
+                    matter,
+                    handler.clone(),
+                    &mut root_node,
+                    subscriptions,
+                    &mut base_id,
+                    &device_info,
+                    &mut device_task_handlers,
+                )
+                .await
+                .unwrap(); // XXX better error
+            }
+            Some(bnw::bridge::BridgeEvent::DeviceExcluded(device_id)) => {
+                remove_device(
+                    handler.clone(),
+                    &mut root_node,
+                    subscriptions,
+                    device_id,
+                    &mut device_task_handlers,
+                )
+                .await
+                .unwrap(); // XXX better error;
+            }
+            None => {
+                log::error!("Channel closed");
+                break;
+            }
+        };
     }
 
     unreachable!();
@@ -296,7 +292,7 @@ async fn add_device<const N: usize>(
     matter: &Matter<'static>,
     handler: DynamicAsyncMapHandler,
     node: &mut DynamicAsyncNode<'_>,
-    subscriptions: Rc<Subscriptions<N>>,
+    subscriptions: &'static Subscriptions<N>,
     base_id: &mut EndptId,
     device_info: &DeviceInfo,
     device_task_handlers: &mut HashMap<DeviceId, Device>,
@@ -370,7 +366,6 @@ async fn add_device<const N: usize>(
     let cancellation_token = CancellationToken::new();
     let cancellation_token_clone = cancellation_token.clone();
     let device_id = device_info.id.clone();
-    let subscriptions_clone = subscriptions.clone();
     let task = Box::pin(async move {
         loop {
             for (i, on_off) in on_offs.iter().enumerate() {
@@ -382,7 +377,7 @@ async fn add_device<const N: usize>(
                     },
                 }
                 on_off.0.set(!on_off.0.get());
-                subscriptions_clone.notify_changed();
+                subscriptions.notify_changed();
                 info!("Lamp {device_id}/{i} toggled");
             }
         }
@@ -407,7 +402,7 @@ async fn add_device<const N: usize>(
 async fn remove_device<const N: usize>(
     handler: DynamicAsyncMapHandler,
     node: &mut DynamicAsyncNode<'_>,
-    subscriptions: Rc<Subscriptions<N>>,
+    subscriptions: &Subscriptions<N>,
     device_id: DeviceId,
     device_task_handlers: &mut HashMap<DeviceId, Device>,
 ) -> Result<(), ()> {
