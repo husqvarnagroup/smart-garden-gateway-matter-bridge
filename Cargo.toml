@@ -14,6 +14,7 @@ log = "0.4"
 strum = { version = "0.26", features = ["derive"], default-features = false }
 thiserror = "2.0"
 tokio = { version = "1.43.0", features = ["macros"] }
+tokio-util = "0.7"
 
 [dependencies.lwm2m]
 path = "../sg-lemonbeat-cargo/lwm2m"

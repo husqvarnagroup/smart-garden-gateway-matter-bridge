@@ -17,13 +17,13 @@ pub enum DeviceInfoError {
 
 pub type DeviceId = String;
 
-#[derive(Debug)]
-pub struct SgDevice {
+#[derive(Debug, Clone)]
+pub struct DeviceInfo {
     pub id: DeviceId,
     // TODO: add more fields
 }
 
-pub async fn get_device_infos(consumer: &BnwConsumer) -> Result<Vec<SgDevice>, DeviceInfoError> {
+pub async fn get_device_infos(consumer: &BnwConsumer) -> Result<Vec<DeviceInfo>, DeviceInfoError> {
     let payloads = consumer
         .request(&Message {
             operation: Method::Read,
@@ -41,15 +41,16 @@ pub async fn get_device_infos(consumer: &BnwConsumer) -> Result<Vec<SgDevice>, D
     parse_device_infos(payloads)
 }
 
-fn parse_device_infos(payloads: Payloads) -> Result<Vec<SgDevice>, DeviceInfoError> {
+fn parse_device_infos(payloads: Payloads) -> Result<Vec<DeviceInfo>, DeviceInfoError> {
     match payloads {
         Payloads::SingleObject(PayloadWithUrn {
             data: Payload::Values(values),
             urn: None,
         }) if values.is_empty() => Ok(vec![]),
-        Payloads::MultiDevice(payload) => {
-            Ok(payload.into_iter().map(|d| SgDevice { id: d.0 }).collect())
-        }
+        Payloads::MultiDevice(payload) => Ok(payload
+            .into_iter()
+            .map(|d| DeviceInfo { id: d.0 })
+            .collect()),
         _ => Err(DeviceInfoError::ParseDeviceInfos),
     }
     // TODO: extend
@@ -67,7 +68,7 @@ mod tests {
         assert!(messages.is_ok(), "{}", messages.unwrap_err());
 
         let devices = parse_device_infos(messages.unwrap().payload).unwrap();
-        let [SgDevice { id }] = &devices[..] else {
+        let [DeviceInfo { id }] = &devices[..] else {
             panic!("failed to parse device info");
         };
         assert_eq!(id, "3034F8319C00754000000181");

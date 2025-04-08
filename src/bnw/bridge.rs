@@ -1,4 +1,4 @@
-use crate::bnw::device_info::{self, DeviceId, SgDevice};
+use crate::bnw::device_info::{self, DeviceId, DeviceInfo};
 use lwm2m::{LWM2MSERVER_URL_PREFIX, Message, consumer::BnwConsumer};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ type BridgeFuture = Pin<Box<dyn Future<Output = ()>>>;
 pub struct BridgeHandler {
     // TODO not pub?
     pub consumer: BnwConsumer,
-    pub devices: Rc<RefCell<HashMap<DeviceId, SgDevice>>>,
+    pub devices: Rc<RefCell<HashMap<DeviceId, DeviceInfo>>>,
 }
 
 pub async fn bridge<F>(
@@ -40,7 +40,7 @@ where
     log::info!("Getting initial Device Infos");
     let device_infos = device_info::get_device_infos(&consumer).await?;
     log::info!("Device Infos: {:?}", device_infos);
-    let device_infos: HashMap<DeviceId, SgDevice> = device_infos
+    let device_infos: HashMap<DeviceId, DeviceInfo> = device_infos
         .into_iter()
         .map(|device| (device.id.clone(), device))
         .collect();
@@ -74,7 +74,7 @@ where
 }
 
 async fn handle_message<F, G>(
-    devices: Rc<RefCell<HashMap<DeviceId, SgDevice>>>,
+    devices: Rc<RefCell<HashMap<DeviceId, DeviceInfo>>>,
     event_callback: F,
     message: &Message,
 ) where
@@ -86,7 +86,7 @@ async fn handle_message<F, G>(
         ValueData,
     };
 
-    log::debug!("Handle message: {:?}", message);
+    log::trace!("Handle message: {:?}", message);
 
     match message {
         Message {
@@ -127,7 +127,7 @@ async fn handle_message<F, G>(
                 log::error!("Missing identifier in includable_device update message");
                 return;
             };
-            let device = SgDevice {
+            let device = DeviceInfo {
                 id: identifier.to_string(),
             };
             if devices
@@ -163,7 +163,11 @@ async fn handle_message<F, G>(
             event_callback(BridgeEvent::DeviceExcluded(device.to_string())).await;
         }
         _ => {
-            log::info!("unhandled message {:?}", message);
+            log::info!(
+                "unhandled message {:?} {:?}",
+                message.operation,
+                message.entity
+            );
         }
     }
 }
@@ -189,17 +193,17 @@ mod tests {
         MOCK_DATA.lock().unwrap().push(bridge_event);
     }
 
-    fn create_mock_devices() -> Rc<RefCell<HashMap<DeviceId, SgDevice>>> {
+    fn create_mock_devices() -> Rc<RefCell<HashMap<DeviceId, DeviceInfo>>> {
         Rc::new(RefCell::new(HashMap::from([
             (
                 "301400000000004000000023".to_string(),
-                SgDevice {
+                DeviceInfo {
                     id: "301400000000004000000023".to_string(),
                 },
             ),
             (
                 "301400000000004000000042".to_string(),
-                SgDevice {
+                DeviceInfo {
                     id: "301400000000004000000042".to_string(),
                 },
             ),

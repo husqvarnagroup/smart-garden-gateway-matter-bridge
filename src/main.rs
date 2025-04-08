@@ -19,6 +19,7 @@ mod bnw;
 mod data_model;
 mod dev_att;
 
+use crate::bnw::device_info::{DeviceId, DeviceInfo};
 use crate::data_model::{
     cluster_bridged_device_basic_information,
     cluster_bridged_device_basic_information::{CLUSTER as BRIDGE_CLUSTER, OwnedBasicInfoConfig},
@@ -44,11 +45,12 @@ use rs_matter::persist::Psm;
 use rs_matter::respond::DefaultResponder;
 use rs_matter::transport::core::MATTER_SOCKET_BIND_ADDR;
 use rs_matter::utils::storage::pooled::PooledBuffers;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::UdpSocket;
 use std::pin::pin;
 use std::rc::Rc;
 use tokio::select;
+use tokio_util::sync::CancellationToken;
 
 const NUM_SUBSCRIPTIONS: usize = 20;
 const NUM_HANDLERS: usize = 20;
@@ -75,6 +77,11 @@ static DEV_ATT: dev_att::HardCodedDevAtt = dev_att::HardCodedDevAtt::new();
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let local = tokio::task::LocalSet::new();
+    local.run_until(run()).await
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init_from_env(
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
     );
@@ -126,7 +133,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap(); // XXX better error
     root_node.add(ep_aggregator).await.unwrap(); // XXX better error
 
-    let subscriptions = Box::new(Subscriptions::<NUM_SUBSCRIPTIONS>::new());
+    let subscriptions = Rc::new(Subscriptions::<NUM_SUBSCRIPTIONS>::new());
 
     // Create a responder capable of handling up to NUM_SUBSCRIPTIONS subscriptions
     // All other subscription requests will be turned down with "resource exhausted"
@@ -159,20 +166,84 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let persist = pin!(psm.run(dir, &matter));
 
-    let device = add_device(&matter, &handler, &mut root_node, &subscriptions)
-        .await
-        .unwrap(); // XXX better error
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let (bnw_bridge, bnw_bridge_handler) = bnw::bridge::bridge(move |e| {
+        Box::pin({
+            let tx = tx.clone();
+            async move { tx.send(e).await.unwrap() }
+        })
+    })
+    .await?;
 
-    let (bridge, bridge_handler) =
-        bnw::bridge::bridge(|x| Box::pin(async move { println!("Event: {:?}", x) })).await?;
+    let bnw_bridge_loop = async {
+        let mut device_task_handlers = HashMap::new();
+        let mut base_id = 2;
 
-    let my_loop = async {
+        // add initial devices
+        let device_infos: Vec<_> = bnw_bridge_handler
+            .devices
+            .borrow()
+            .values()
+            .cloned()
+            .collect();
+        for device_info in device_infos {
+            add_device(
+                &matter,
+                handler.clone(),
+                &mut root_node,
+                subscriptions.clone(),
+                &mut base_id,
+                &device_info,
+                &mut device_task_handlers,
+            )
+            .await
+            .unwrap(); // XXX better error
+        }
+
         loop {
-            tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
-            log::debug!(
-                "Known devices: {:?}",
-                bridge_handler.devices.borrow().keys()
-            );
+            let timer = tokio::time::sleep(tokio::time::Duration::from_secs(10));
+            select! {
+                received = rx.recv() => {
+                    match received {
+                        Some(bnw::bridge::BridgeEvent::DeviceIncluded(device_id)) => {
+                            let device_info = bnw_bridge_handler.devices.borrow()[&device_id].clone(); // handle missing
+                            add_device(
+                                &matter,
+                                handler.clone(),
+                                &mut root_node,
+                                subscriptions.clone(),
+                                &mut base_id,
+                                &device_info,
+                                &mut device_task_handlers,
+                            )
+                            .await
+                            .unwrap(); // XXX better error
+                        }
+                        Some(bnw::bridge::BridgeEvent::DeviceExcluded(device_id)) => {
+                            remove_device(
+                                handler.clone(),
+                                &mut root_node,
+                                subscriptions.clone(),
+                                device_id,
+                                &mut device_task_handlers,
+                            )
+                            .await
+                            .unwrap(); // XXX better error;
+                        }
+                        None => {
+                            log::error!("Channel closed");
+                            break;
+                        }
+                    };
+                },
+                _ = timer => {
+                    // TODO: not the best way, timer is always cancelled
+                    log::debug!(
+                        "Known devices: {:?}",
+                        bnw_bridge_handler.devices.borrow().keys()
+                    );
+                }
+            }
         }
     };
 
@@ -181,9 +252,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ = transport => {},
         _ = persist => {},
         _ = respond => {},
-        _ = device => {},
-        _ = bridge => {},
-        _ = my_loop => {},
+        _ = bnw_bridge => {},
+        _ = bnw_bridge_loop => {},
     }
 
     unreachable!();
@@ -216,31 +286,43 @@ impl PartsMatcher for ComposedPartsMatcher {
     }
 }
 
-async fn add_device<'a, const N: usize>(
-    matter: &'a Matter<'a>,
-    handler: &'a DynamicAsyncMapHandler,
-    node: &'a mut DynamicAsyncNode<'a>,
-    subscriptions: &'a Subscriptions<N>,
-) -> Result<std::pin::Pin<Box<dyn Future<Output = ()> + 'a>>, ()> {
-    const NUM_DEVICES: EndptId = 6;
-    let base_id = 2;
-    let part_ids = (base_id + 1)..=(base_id + NUM_DEVICES);
+struct Device {
+    base_id: EndptId,
+    num_devices: EndptId,
+    cancellation_token: CancellationToken,
+}
+
+async fn add_device<const N: usize>(
+    matter: &Matter<'static>,
+    handler: DynamicAsyncMapHandler,
+    node: &mut DynamicAsyncNode<'_>,
+    subscriptions: Rc<Subscriptions<N>>,
+    base_id: &mut EndptId,
+    device_info: &DeviceInfo,
+    device_task_handlers: &mut HashMap<DeviceId, Device>,
+) -> Result<(), ()> {
+    info!("Adding device {}", device_info.id);
+
+    const NUM_DEVICES: EndptId = 6; // TODO, dynamic
+    // TODO, watch out for overflow
+    let part_ids = (*base_id + 1)..=(*base_id + NUM_DEVICES);
 
     // Composed device at endpoint 2
     let ep_composed = Endpoint {
-        id: base_id,
+        id: *base_id,
         device_types: &[DEV_TYPE_BRIDGED_NODE],
         clusters: &[descriptor::CLUSTER, BRIDGE_CLUSTER],
     };
 
     let parts_matcher = ComposedPartsMatcher::from_iter(part_ids.clone());
-    let parts_matcher = Box::leak(Box::new(parts_matcher)); // TODO no leak
+    let parts_matcher = Box::leak(Box::new(parts_matcher)); // TODO XXX no leak
     let handler_descriptor = Rc::new(HandlerCompat(descriptor::DescriptorCluster::new_matching(
         Dataver::new_rand(matter.rand()),
         parts_matcher,
     )));
     handler.add(ep_composed.id, descriptor::ID, handler_descriptor)?; // XXX better error
 
+    // TODO: use fields from device_info
     let bridged_info = OwnedBasicInfoConfig {
         sw_ver_str: "asdf".to_string(),
         serial_no: "xyz".to_string(),
@@ -285,16 +367,90 @@ async fn add_device<'a, const N: usize>(
         on_offs.push(on_off);
     }
 
-    // This is a sample code that simulates state changes triggered by the HAL
-    // Changes will be properly communicated to the Matter controllers and other Matter apps (i.e. Google Home, Alexa), thanks to subscriptions
-    Ok(Box::pin(async move {
+    let cancellation_token = CancellationToken::new();
+    let cancellation_token_clone = cancellation_token.clone();
+    let device_id = device_info.id.clone();
+    let subscriptions_clone = subscriptions.clone();
+    let task = Box::pin(async move {
         loop {
             for (i, on_off) in on_offs.iter().enumerate() {
-                tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                select! {
+                    _ = tokio::time::sleep(tokio::time::Duration::from_secs(5)) => {},
+                    _ = cancellation_token_clone.cancelled() => {
+                        info!("Task for device {device_id} cancelled");
+                        return;
+                    },
+                }
                 on_off.0.set(!on_off.0.get());
-                subscriptions.notify_changed();
-                info!("Lamp {i} toggled");
+                subscriptions_clone.notify_changed();
+                info!("Lamp {device_id}/{i} toggled");
             }
         }
-    }))
+    });
+
+    tokio::task::spawn_local(task);
+    device_task_handlers.insert(
+        device_info.id.clone(),
+        Device {
+            base_id: *base_id,
+            num_devices: NUM_DEVICES,
+            cancellation_token,
+        },
+    );
+    *base_id += NUM_DEVICES + 1; // XXX
+
+    subscriptions.notify_changed();
+
+    Ok(())
+}
+
+async fn remove_device<const N: usize>(
+    handler: DynamicAsyncMapHandler,
+    node: &mut DynamicAsyncNode<'_>,
+    subscriptions: Rc<Subscriptions<N>>,
+    device_id: DeviceId,
+    device_task_handlers: &mut HashMap<DeviceId, Device>,
+) -> Result<(), ()> {
+    info!("Removing device {device_id}");
+    let Some(Device {
+        base_id,
+        num_devices,
+        cancellation_token,
+    }) = device_task_handlers.remove(&device_id)
+    else {
+        log::warn!("Device {device_id} not found in task handlers");
+        return Ok(());
+    };
+
+    // TODO: why not implement handler to remove all from an ID?
+    if handler.remove(base_id, descriptor::ID).is_none() {
+        log::warn!("Failed to remove descriptor cluster for {base_id}");
+    };
+    if handler
+        .remove(base_id, cluster_bridged_device_basic_information::ID)
+        .is_none()
+    {
+        log::warn!("Failed to remove bridged device basic information cluster for {base_id}");
+    };
+    if node.remove(base_id).await.is_none() {
+        log::warn!("Failed to remove node {base_id}");
+    }
+
+    let part_ids = (base_id + 1)..=(base_id + num_devices);
+    for id in part_ids {
+        if handler.remove(id, descriptor::ID).is_none() {
+            log::warn!("Failed to remove descriptor cluster for {id}");
+        };
+        if handler.remove(id, cluster_on_off::ID).is_none() {
+            log::warn!("Failed to remove bridged device basic information cluster for {id}");
+        };
+        if node.remove(id).await.is_none() {
+            log::warn!("Failed to remove node {id}");
+        }
+    }
+
+    subscriptions.notify_changed();
+    cancellation_token.cancel();
+
+    Ok(())
 }
