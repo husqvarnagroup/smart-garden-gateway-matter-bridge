@@ -1,16 +1,17 @@
-use rs_matter::data_model::objects::{AsyncMetadata, Endpoint, MetadataGuard, Node};
+use rs_matter::data_model::objects::{AsyncMetadata, Endpoint, EndptId, MetadataGuard, Node};
 use std::rc::Rc;
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 pub struct DynamicAsyncNodeGuard<'a, 'b> {
-    id: u16,
     endpoints: RwLockReadGuard<'a, Vec<Endpoint<'b>>>,
 }
 
 impl MetadataGuard for DynamicAsyncNodeGuard<'_, '_> {
+    // NOTE: The node id is currently not used, just fill it with 0.
+    // See: https://matrix.to/#/!ehijKyrlpLKAhGJzzE:matrix.org/$rGEAvfZl5a5hhihBT7cQLtLwfXPof2SMVzJ1cbs_2SI?via=matrix.org&via=yatrix.org&via=nautik.io
     fn node(&self) -> Node<'_> {
         Node {
-            id: self.id,
+            id: 0,
             endpoints: &self.endpoints,
         }
     }
@@ -18,14 +19,12 @@ impl MetadataGuard for DynamicAsyncNodeGuard<'_, '_> {
 
 #[derive(Clone)]
 pub struct DynamicAsyncNode<'a> {
-    id: u16,
     endpoints: Rc<RwLock<Vec<Endpoint<'a>>>>,
 }
 
 impl<'a> DynamicAsyncNode<'a> {
-    pub fn new(id: u16, endpoints: Vec<Endpoint<'a>>) -> Self {
+    pub fn new(endpoints: Vec<Endpoint<'a>>) -> Self {
         Self {
-            id,
             endpoints: Rc::new(RwLock::new(endpoints)),
         }
     }
@@ -40,7 +39,7 @@ impl<'a> DynamicAsyncNode<'a> {
         }
     }
 
-    pub async fn remove(&mut self, endpoint_id: u16) -> Option<Endpoint<'a>> {
+    pub async fn remove(&mut self, endpoint_id: EndptId) -> Option<Endpoint<'a>> {
         let mut endpoints = self.endpoints.write().await;
         let index = endpoints
             .iter()
@@ -59,7 +58,6 @@ impl<'a> AsyncMetadata for DynamicAsyncNode<'a> {
 
     async fn lock(&self) -> Self::MetadataGuard<'_> {
         DynamicAsyncNodeGuard {
-            id: self.id,
             endpoints: self.endpoints.read().await,
         }
     }

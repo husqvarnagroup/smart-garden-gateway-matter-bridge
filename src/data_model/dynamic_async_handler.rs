@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use rs_matter::{
     data_model::objects::{
-        AsyncHandler, AttrData, AttrDataEncoder, AttrDetails, CmdDataEncoder, CmdDetails,
-        HandlerCompat, NonBlockingHandler,
+        AsyncHandler, AttrData, AttrDataEncoder, AttrDetails, ClusterId, CmdDataEncoder,
+        CmdDetails, EndptId, HandlerCompat, NonBlockingHandler,
     },
     error::Error,
     tlv::TLVElement,
@@ -15,8 +15,8 @@ use std::rc::Rc;
 
 #[derive(Hash, PartialEq, Eq)]
 struct HandlerId {
-    endpoint: u16,
-    cluster: u32,
+    endpoint: EndptId,
+    cluster: ClusterId,
 }
 
 #[async_trait(?Send)]
@@ -137,7 +137,7 @@ where
 pub struct DynamicAsyncMapHandler {
     default_handler: Rc<dyn DynamicAsyncHandler>,
     #[allow(clippy::type_complexity)]
-    handlers: Rc<RefCell<HashMap<HandlerId, Rc<dyn DynamicAsyncHandler>>>>,
+    handlers: Rc<RefCell<HashMap<EndptId, HashMap<ClusterId, Rc<dyn DynamicAsyncHandler>>>>>,
 }
 
 impl DynamicAsyncMapHandler {
@@ -150,12 +150,13 @@ impl DynamicAsyncMapHandler {
 
     pub fn add(
         &self,
-        endpoint: u16,
-        cluster: u32,
+        endpoint: EndptId,
+        cluster: ClusterId,
         handler: Rc<dyn DynamicAsyncHandler>,
     ) -> Result<(), ()> {
         let mut handlers = self.handlers.borrow_mut();
-        match handlers.entry(HandlerId { endpoint, cluster }) {
+        let clusters = handlers.entry(endpoint).or_default();
+        match clusters.entry(cluster) {
             Entry::Vacant(v) => {
                 v.insert(handler);
                 Ok(())
@@ -164,15 +165,19 @@ impl DynamicAsyncMapHandler {
         }
     }
 
-    pub fn remove(&self, endpoint: u16, cluster: u32) -> Option<Rc<dyn DynamicAsyncHandler>> {
+    pub fn remove_endpoint(
+        &self,
+        endpoint: EndptId,
+    ) -> Option<HashMap<ClusterId, Rc<dyn DynamicAsyncHandler>>> {
         let mut handlers = self.handlers.borrow_mut();
-        handlers.remove(&HandlerId { endpoint, cluster })
+        handlers.remove(&endpoint)
     }
 
-    fn get_handler(&self, endpoint: u16, cluster: u32) -> Rc<dyn DynamicAsyncHandler> {
+    fn get_handler(&self, endpoint: EndptId, cluster: ClusterId) -> Rc<dyn DynamicAsyncHandler> {
         let handlers = self.handlers.borrow_mut();
         handlers
-            .get(&HandlerId { endpoint, cluster })
+            .get(&endpoint)
+            .and_then(|h| h.get(&cluster))
             .unwrap_or(&self.default_handler)
             .clone()
     }

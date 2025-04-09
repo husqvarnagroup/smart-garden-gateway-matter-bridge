@@ -110,13 +110,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     info!("IM buffers initialized");
 
     // Root endpoint
-    let mut root_node = DynamicAsyncNode::new(
+    let mut root_node = DynamicAsyncNode::new(vec![root_endpoint::endpoint(
         0,
-        vec![root_endpoint::endpoint(
-            0,
-            root_endpoint::OperNwType::Ethernet,
-        )],
-    );
+        root_endpoint::OperNwType::Ethernet,
+    )]);
 
     // Assemble our Data Model handler
     let root_handler = Rc::new(HandlerCompat(root_endpoint::eth_handler(0, matter.rand())));
@@ -417,15 +414,8 @@ async fn remove_device<const N: usize>(
         return Ok(());
     };
 
-    // TODO: why not implement handler to remove all from an ID?
-    if handler.remove(base_id, descriptor::ID).is_none() {
-        log::warn!("Failed to remove descriptor cluster for {base_id}");
-    };
-    if handler
-        .remove(base_id, cluster_bridged_device_basic_information::ID)
-        .is_none()
-    {
-        log::warn!("Failed to remove bridged device basic information cluster for {base_id}");
+    if handler.remove_endpoint(base_id).is_none() {
+        log::warn!("Failed to remove handlers for endpoint {base_id}");
     };
     if node.remove(base_id).await.is_none() {
         log::warn!("Failed to remove node {base_id}");
@@ -433,11 +423,8 @@ async fn remove_device<const N: usize>(
 
     let part_ids = (base_id + 1)..=(base_id + num_devices);
     for id in part_ids {
-        if handler.remove(id, descriptor::ID).is_none() {
-            log::warn!("Failed to remove descriptor cluster for {id}");
-        };
-        if handler.remove(id, cluster_on_off::ID).is_none() {
-            log::warn!("Failed to remove bridged device basic information cluster for {id}");
+        if handler.remove_endpoint(id).is_none() {
+            log::warn!("Failed to remove handlers for endpoint {base_id}");
         };
         if node.remove(id).await.is_none() {
             log::warn!("Failed to remove node {id}");
