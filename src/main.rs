@@ -34,7 +34,7 @@ use rs_matter::data_model::cluster_basic_information::BasicInfoConfig;
 use rs_matter::data_model::cluster_on_off;
 use rs_matter::data_model::core::IMBuffer;
 use rs_matter::data_model::device_types::DEV_TYPE_ON_OFF_LIGHT;
-use rs_matter::data_model::objects::*;
+use rs_matter::data_model::objects::{Dataver, Endpoint, EndptId, HandlerCompat};
 use rs_matter::data_model::root_endpoint;
 use rs_matter::data_model::subscriptions::Subscriptions;
 use rs_matter::data_model::system_model::descriptor;
@@ -174,25 +174,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tokio::task::spawn_local(psm.run(dir, matter));
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    let (bnw_bridge, bnw_bridge_handler) = bnw::bridge::bridge(move |e| {
+    let (lwm2m_consumer, lwm2m_consumer_task) = bnw::lwm2m_consumer::Lwm2mConsumer::new(move |e| {
         Box::pin({
             let tx = tx.clone();
             async move { tx.send(e).await.unwrap() }
         })
     })
     .await?;
-    tokio::task::spawn_local(bnw_bridge);
+    tokio::task::spawn_local(lwm2m_consumer_task);
 
     let mut device_task_handlers = HashMap::new();
     let mut base_id = 2;
 
     // add initial devices
-    let device_infos: Vec<_> = bnw_bridge_handler
-        .devices
-        .borrow()
-        .values()
-        .cloned()
-        .collect();
+    let device_infos: Vec<_> = lwm2m_consumer.devices.borrow().values().cloned().collect();
     for device_info in device_infos {
         add_device(
             matter,
@@ -207,7 +202,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap(); // XXX better error
     }
 
-    let devices = bnw_bridge_handler.devices.clone();
+    let devices = lwm2m_consumer.devices.clone();
     tokio::task::spawn_local(async move {
         loop {
             tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
@@ -217,8 +212,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     loop {
         match rx.recv().await {
-            Some(bnw::bridge::BridgeEvent::DeviceIncluded(device_id)) => {
-                let device_info = bnw_bridge_handler.devices.borrow()[&device_id].clone(); // handle missing
+            Some(bnw::lwm2m_consumer::Lwm2mConsumerEvent::DeviceIncluded(device_id)) => {
+                let device_info = lwm2m_consumer.devices.borrow()[&device_id].clone(); // handle missing
                 add_device(
                     matter,
                     handler.clone(),
@@ -231,7 +226,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .await
                 .unwrap(); // XXX better error
             }
-            Some(bnw::bridge::BridgeEvent::DeviceExcluded(device_id)) => {
+            Some(bnw::lwm2m_consumer::Lwm2mConsumerEvent::DeviceExcluded(device_id)) => {
                 remove_device(
                     handler.clone(),
                     &mut root_node,
@@ -246,10 +241,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 log::error!("Channel closed");
                 break;
             }
-        };
+        }
     }
 
-    unreachable!();
+    Err("Exiting".into())
 }
 
 #[derive(Debug)]
@@ -294,9 +289,10 @@ async fn add_device<const N: usize>(
     device_info: &DeviceInfo,
     device_task_handlers: &mut HashMap<DeviceId, Device>,
 ) -> Result<(), ()> {
+    const NUM_DEVICES: EndptId = 6; // TODO, dynamic
+
     info!("Adding device {}", device_info.id);
 
-    const NUM_DEVICES: EndptId = 6; // TODO, dynamic
     // TODO, watch out for overflow
     let part_ids = (*base_id + 1)..=(*base_id + NUM_DEVICES);
 
@@ -307,7 +303,7 @@ async fn add_device<const N: usize>(
         clusters: &[descriptor::CLUSTER, BRIDGE_CLUSTER],
     };
 
-    let parts_matcher = ComposedPartsMatcher::from_iter(part_ids.clone());
+    let parts_matcher = part_ids.clone().collect::<ComposedPartsMatcher>();
     let parts_matcher = Box::leak(Box::new(parts_matcher)); // TODO XXX no leak
     let handler_descriptor = Rc::new(HandlerCompat(descriptor::DescriptorCluster::new_matching(
         Dataver::new_rand(matter.rand()),
@@ -367,8 +363,8 @@ async fn add_device<const N: usize>(
         loop {
             for (i, on_off) in on_offs.iter().enumerate() {
                 select! {
-                    _ = tokio::time::sleep(tokio::time::Duration::from_secs(5)) => {},
-                    _ = cancellation_token_clone.cancelled() => {
+                    () = tokio::time::sleep(tokio::time::Duration::from_secs(5)) => {},
+                    () = cancellation_token_clone.cancelled() => {
                         info!("Task for device {device_id} cancelled");
                         return;
                     },
@@ -416,7 +412,7 @@ async fn remove_device<const N: usize>(
 
     if handler.remove_endpoint(base_id).is_none() {
         log::warn!("Failed to remove handlers for endpoint {base_id}");
-    };
+    }
     if node.remove(base_id).await.is_none() {
         log::warn!("Failed to remove node {base_id}");
     }
@@ -425,7 +421,7 @@ async fn remove_device<const N: usize>(
     for id in part_ids {
         if handler.remove_endpoint(id).is_none() {
             log::warn!("Failed to remove handlers for endpoint {base_id}");
-        };
+        }
         if node.remove(id).await.is_none() {
             log::warn!("Failed to remove node {id}");
         }

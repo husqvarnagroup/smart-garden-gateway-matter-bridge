@@ -4,73 +4,95 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::rc::Rc;
-use tokio::sync::mpsc;
+use thiserror::Error;
+use tokio::{select, sync::mpsc};
+use tokio_util::sync::CancellationToken;
 
 const MESSAGE_BUFFER_SIZE: usize = 5;
 
+#[derive(Error, Debug)]
+pub enum Lwm2mConsumerError {
+    #[error(transparent)]
+    BnwConsumer(#[from] lwm2m::consumer::BnwConsumerError),
+    #[error(transparent)]
+    DeviceInfo(#[from] device_info::DeviceInfoError),
+}
+
 #[derive(Debug, PartialEq)]
-pub enum BridgeEvent {
+pub enum Lwm2mConsumerEvent {
     DeviceIncluded(DeviceId),
     DeviceExcluded(DeviceId),
 }
 
-type BridgeFuture = Pin<Box<dyn Future<Output = ()>>>;
-
-#[derive(Clone)]
-pub struct BridgeHandler {
-    // TODO not pub?
-    pub consumer: BnwConsumer,
+pub struct Lwm2mConsumer {
+    cancellation_token: CancellationToken,
     pub devices: Rc<RefCell<HashMap<DeviceId, DeviceInfo>>>,
 }
 
-pub async fn bridge<F>(
-    event_callback: F,
-) -> Result<(BridgeFuture, BridgeHandler), Box<dyn std::error::Error>>
-where
-    F: Fn(BridgeEvent) -> Pin<Box<dyn Future<Output = ()>>> + Clone + 'static,
-{
-    let (tx, rx) = mpsc::channel(MESSAGE_BUFFER_SIZE);
-    let consumer = BnwConsumer::new(LWM2MSERVER_URL_PREFIX, move |messages| {
-        let tx = tx.clone();
-        Box::pin(async move {
-            tx.send(messages).await.unwrap();
-        })
-    })?;
+impl Lwm2mConsumer {
+    pub async fn new<F>(
+        event_callback: F,
+    ) -> Result<(Self, Pin<Box<dyn Future<Output = ()>>>), Lwm2mConsumerError>
+    where
+        F: Fn(Lwm2mConsumerEvent) -> Pin<Box<dyn Future<Output = ()>>> + Clone + 'static,
+    {
+        let (tx, rx) = mpsc::channel(MESSAGE_BUFFER_SIZE);
+        let bnw_consumer = BnwConsumer::new(LWM2MSERVER_URL_PREFIX, move |messages| {
+            let tx = tx.clone();
+            Box::pin(async move {
+                tx.send(messages).await.unwrap();
+            })
+        })?;
 
-    log::info!("Getting initial Device Infos");
-    let device_infos = device_info::get_device_infos(&consumer).await?;
-    log::info!("Device Infos: {:?}", device_infos);
-    let device_infos: HashMap<DeviceId, DeviceInfo> = device_infos
-        .into_iter()
-        .map(|device| (device.id.clone(), device))
-        .collect();
+        log::info!("Getting initial Device Infos");
+        let device_infos = device_info::get_device_infos(&bnw_consumer).await?;
+        log::info!("Device Infos: {:?}", device_infos);
+        let device_infos: HashMap<DeviceId, DeviceInfo> = device_infos
+            .into_iter()
+            .map(|device| (device.id.clone(), device))
+            .collect();
 
-    let bridge_handler = BridgeHandler {
-        consumer,
-        devices: Rc::new(RefCell::new(device_infos)),
-    };
-    let bridge_handler_clone = bridge_handler.clone();
+        let cancellation_token = CancellationToken::new();
+        let cancellation_token_clone = cancellation_token.clone();
+        let devices = Rc::new(RefCell::new(device_infos));
+        let devices_clone = devices.clone();
 
-    Ok((
-        Box::pin(async move {
+        let task = Box::pin(async move {
             let mut rx = rx;
-            // Hold a reference to the bridge handler in this future to keep the subscription open
-            // also when the separately returned bridge_handler is dropped.
-            let bridge_handler = bridge_handler;
+            // Hold a reference to the BnwConsumer in this future to keep the subscription open.
+            let _bnw_consumer = bnw_consumer;
             loop {
-                let messages = rx.recv().await.unwrap();
-                for message in &messages {
-                    handle_message(
-                        bridge_handler.devices.clone(),
-                        event_callback.clone(),
-                        message,
-                    )
-                    .await
+                select! {
+                    Some(messages) = rx.recv() => {
+                        for message in &messages {
+                            handle_message(devices_clone.clone(), event_callback.clone(), message).await;
+                        }
+                    }
+                    () = cancellation_token_clone.cancelled() => {
+                        break;
+                    }
+                    else => {
+                        log::error!("Failed to receive message from channel");
+                        break;
+                    }
                 }
             }
-        }),
-        bridge_handler_clone,
-    ))
+            log::info!("Shutting down Lwm2mConsumer task");
+        });
+
+        let lwm2m_consumer = Self {
+            cancellation_token,
+            devices,
+        };
+
+        Ok((lwm2m_consumer, task))
+    }
+}
+
+impl Drop for Lwm2mConsumer {
+    fn drop(&mut self) {
+        self.cancellation_token.cancel();
+    }
 }
 
 async fn handle_message<F, G>(
@@ -78,7 +100,7 @@ async fn handle_message<F, G>(
     event_callback: F,
     message: &Message,
 ) where
-    F: Fn(BridgeEvent) -> G,
+    F: Fn(Lwm2mConsumerEvent) -> G,
     G: Future<Output = ()>,
 {
     use lwm2m::{
@@ -140,7 +162,7 @@ async fn handle_message<F, G>(
                     identifier
                 );
             }
-            event_callback(BridgeEvent::DeviceIncluded(identifier.to_string())).await;
+            event_callback(Lwm2mConsumerEvent::DeviceIncluded(identifier.to_string())).await;
         }
         Message {
             operation: Method::Delete,
@@ -160,7 +182,7 @@ async fn handle_message<F, G>(
             if devices.borrow_mut().remove(device).is_none() {
                 log::warn!("Device {} not found in devices while removing", device);
             }
-            event_callback(BridgeEvent::DeviceExcluded(device.to_string())).await;
+            event_callback(Lwm2mConsumerEvent::DeviceExcluded(device.to_string())).await;
         }
         _ => {
             log::info!(
@@ -177,7 +199,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    static MOCK_DATA: Mutex<Vec<BridgeEvent>> = Mutex::new(Vec::new());
+    static MOCK_DATA: Mutex<Vec<Lwm2mConsumerEvent>> = Mutex::new(Vec::new());
 
     fn reset_mock_data() {
         match MOCK_DATA.lock() {
@@ -189,8 +211,8 @@ mod tests {
         }
     }
 
-    async fn mock_event_handler(bridge_event: BridgeEvent) {
-        MOCK_DATA.lock().unwrap().push(bridge_event);
+    async fn mock_event_handler(event: Lwm2mConsumerEvent) {
+        MOCK_DATA.lock().unwrap().push(event);
     }
 
     fn create_mock_devices() -> Rc<RefCell<HashMap<DeviceId, DeviceInfo>>> {
@@ -224,7 +246,7 @@ mod tests {
         let mock_data = MOCK_DATA.lock().unwrap();
         assert_eq!(
             mock_data[..],
-            [BridgeEvent::DeviceIncluded(
+            [Lwm2mConsumerEvent::DeviceIncluded(
                 "301400000000004000000007".to_string()
             )]
         );
@@ -255,7 +277,7 @@ mod tests {
         let mock_data = MOCK_DATA.lock().unwrap();
         assert_eq!(
             mock_data[..],
-            [BridgeEvent::DeviceExcluded(
+            [Lwm2mConsumerEvent::DeviceExcluded(
                 "301400000000004000000023".to_string()
             )]
         );
