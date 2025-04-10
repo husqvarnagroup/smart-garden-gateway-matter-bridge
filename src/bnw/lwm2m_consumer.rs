@@ -24,18 +24,21 @@ pub enum Lwm2mConsumerEvent {
     DeviceExcluded(DeviceId),
 }
 
-pub struct Lwm2mConsumer {
+#[derive(Debug, Clone)]
+pub struct Lwm2mConsumer<F> {
+    event_callback: F,
     cancellation_token: CancellationToken,
     pub devices: Rc<RefCell<HashMap<DeviceId, DeviceInfo>>>,
 }
 
-impl Lwm2mConsumer {
-    pub async fn new<F>(
+impl<F, G> Lwm2mConsumer<F>
+where
+    F: Fn(Lwm2mConsumerEvent) -> G + Clone + 'static,
+    G: Future<Output = ()>,
+{
+    pub async fn new(
         event_callback: F,
-    ) -> Result<(Self, Pin<Box<dyn Future<Output = ()>>>), Lwm2mConsumerError>
-    where
-        F: Fn(Lwm2mConsumerEvent) -> Pin<Box<dyn Future<Output = ()>>> + Clone + 'static,
-    {
+    ) -> Result<(Self, Pin<Box<dyn Future<Output = ()>>>), Lwm2mConsumerError> {
         let (tx, rx) = mpsc::channel(MESSAGE_BUFFER_SIZE);
         let bnw_consumer = BnwConsumer::new(LWM2MSERVER_URL_PREFIX, move |messages| {
             let tx = tx.clone();
@@ -52,10 +55,12 @@ impl Lwm2mConsumer {
             .map(|device| (device.id.clone(), device))
             .collect();
 
-        let cancellation_token = CancellationToken::new();
-        let cancellation_token_clone = cancellation_token.clone();
-        let devices = Rc::new(RefCell::new(device_infos));
-        let devices_clone = devices.clone();
+        let lwm2m_consumer = Self {
+            event_callback,
+            cancellation_token: CancellationToken::new(),
+            devices: Rc::new(RefCell::new(device_infos)),
+        };
+        let lwm2m_consumer_clone = lwm2m_consumer.clone();
 
         let task = Box::pin(async move {
             let mut rx = rx;
@@ -65,10 +70,10 @@ impl Lwm2mConsumer {
                 select! {
                     Some(messages) = rx.recv() => {
                         for message in &messages {
-                            handle_message(devices_clone.clone(), event_callback.clone(), message).await;
+                            lwm2m_consumer_clone.handle_message(message).await;
                         }
                     }
-                    () = cancellation_token_clone.cancelled() => {
+                    () = lwm2m_consumer_clone.cancellation_token.cancelled() => {
                         break;
                     }
                     else => {
@@ -80,117 +85,107 @@ impl Lwm2mConsumer {
             log::info!("Shutting down Lwm2mConsumer task");
         });
 
-        let lwm2m_consumer = Self {
-            cancellation_token,
-            devices,
-        };
-
         Ok((lwm2m_consumer, task))
     }
-}
 
-impl Drop for Lwm2mConsumer {
-    fn drop(&mut self) {
-        self.cancellation_token.cancel();
+    async fn handle_message(&self, message: &Message) {
+        use lwm2m::{
+            Entity, EntityKind, Method, OwnedMetadata, Payload, PayloadWithUrn, Payloads, Source,
+            ValueData,
+        };
+
+        log::trace!("Handle message: {:?}", message);
+
+        match message {
+            Message {
+                operation: Method::Update,
+                entity:
+                    Some(Entity {
+                        path,
+                        kind: EntityKind::Gateway { service },
+                    }),
+                payload:
+                    Payloads::SingleObject(PayloadWithUrn {
+                        data: Payload::Values(payload),
+                        urn: Some(urn),
+                    }),
+                metadata:
+                    Some(OwnedMetadata {
+                        source: Source::Source(source),
+                        sequence: _,
+                    }),
+                success: None,
+            } if path.starts_with("includable_device/")
+                && service == "lwm2mserver"
+                && urn == "urn:oma:lwm2m:x:28170:0.1"
+                && source == "lwm2mserver"
+                && matches!(
+                    payload.get("inclusion_completed"),
+                    Some(lwm2m::Value {
+                        data: ValueData::Boolean(Some(true)),
+                        time: _,
+                    })
+                ) =>
+            {
+                let Some(lwm2m::Value {
+                    data: ValueData::String(Some(identifier)),
+                    time: _,
+                }) = payload.get("identifier")
+                else {
+                    log::error!("Missing identifier in includable_device update message");
+                    return;
+                };
+                let device = DeviceInfo {
+                    id: identifier.to_string(),
+                };
+                if self
+                    .devices
+                    .borrow_mut()
+                    .insert(identifier.to_string(), device)
+                    .is_some()
+                {
+                    log::warn!(
+                        "Device {} was already present while inserting and was replaced",
+                        identifier
+                    );
+                }
+                (self.event_callback)(Lwm2mConsumerEvent::DeviceIncluded(identifier.to_string()))
+                    .await;
+            }
+            Message {
+                operation: Method::Delete,
+                entity:
+                    Some(Entity {
+                        path,
+                        kind: EntityKind::Device { device },
+                    }),
+                payload: Payloads::None,
+                metadata:
+                    Some(OwnedMetadata {
+                        source: Source::Source(source),
+                        sequence: _,
+                    }),
+                success: None,
+            } if path.as_os_str().is_empty() && source == "lwm2mserver" => {
+                if self.devices.borrow_mut().remove(device).is_none() {
+                    log::warn!("Device {} not found in devices while removing", device);
+                }
+                (self.event_callback)(Lwm2mConsumerEvent::DeviceExcluded(device.to_string())).await;
+            }
+            _ => {
+                log::info!(
+                    "unhandled message {:?} {:?}",
+                    message.operation,
+                    message.entity
+                );
+            }
+        }
     }
 }
 
-async fn handle_message<F, G>(
-    devices: Rc<RefCell<HashMap<DeviceId, DeviceInfo>>>,
-    event_callback: F,
-    message: &Message,
-) where
-    F: Fn(Lwm2mConsumerEvent) -> G,
-    G: Future<Output = ()>,
-{
-    use lwm2m::{
-        Entity, EntityKind, Method, OwnedMetadata, Payload, PayloadWithUrn, Payloads, Source,
-        ValueData,
-    };
-
-    log::trace!("Handle message: {:?}", message);
-
-    match message {
-        Message {
-            operation: Method::Update,
-            entity:
-                Some(Entity {
-                    path,
-                    kind: EntityKind::Gateway { service },
-                }),
-            payload:
-                Payloads::SingleObject(PayloadWithUrn {
-                    data: Payload::Values(payload),
-                    urn: Some(urn),
-                }),
-            metadata:
-                Some(OwnedMetadata {
-                    source: Source::Source(source),
-                    sequence: _,
-                }),
-            success: None,
-        } if path.starts_with("includable_device/")
-            && service == "lwm2mserver"
-            && urn == "urn:oma:lwm2m:x:28170:0.1"
-            && source == "lwm2mserver"
-            && matches!(
-                payload.get("inclusion_completed"),
-                Some(lwm2m::Value {
-                    data: ValueData::Boolean(Some(true)),
-                    time: _,
-                })
-            ) =>
-        {
-            let Some(lwm2m::Value {
-                data: ValueData::String(Some(identifier)),
-                time: _,
-            }) = payload.get("identifier")
-            else {
-                log::error!("Missing identifier in includable_device update message");
-                return;
-            };
-            let device = DeviceInfo {
-                id: identifier.to_string(),
-            };
-            if devices
-                .borrow_mut()
-                .insert(identifier.to_string(), device)
-                .is_some()
-            {
-                log::warn!(
-                    "Device {} was already present while inserting and was replaced",
-                    identifier
-                );
-            }
-            event_callback(Lwm2mConsumerEvent::DeviceIncluded(identifier.to_string())).await;
-        }
-        Message {
-            operation: Method::Delete,
-            entity:
-                Some(Entity {
-                    path,
-                    kind: EntityKind::Device { device },
-                }),
-            payload: Payloads::None,
-            metadata:
-                Some(OwnedMetadata {
-                    source: Source::Source(source),
-                    sequence: _,
-                }),
-            success: None,
-        } if path.as_os_str().is_empty() && source == "lwm2mserver" => {
-            if devices.borrow_mut().remove(device).is_none() {
-                log::warn!("Device {} not found in devices while removing", device);
-            }
-            event_callback(Lwm2mConsumerEvent::DeviceExcluded(device.to_string())).await;
-        }
-        _ => {
-            log::info!(
-                "unhandled message {:?} {:?}",
-                message.operation,
-                message.entity
-            );
-        }
+impl<F> Drop for Lwm2mConsumer<F> {
+    fn drop(&mut self) {
+        self.cancellation_token.cancel();
     }
 }
 
@@ -241,7 +236,13 @@ mod tests {
         reset_mock_data();
         let devices = create_mock_devices();
 
-        handle_message(devices.clone(), mock_event_handler, &message.unwrap()).await;
+        let lwm2m_consumer = Lwm2mConsumer {
+            event_callback: mock_event_handler,
+            cancellation_token: CancellationToken::new(),
+            devices: devices.clone(),
+        };
+
+        lwm2m_consumer.handle_message(&message.unwrap()).await;
 
         let mock_data = MOCK_DATA.lock().unwrap();
         assert_eq!(
@@ -272,7 +273,13 @@ mod tests {
         reset_mock_data();
         let devices = create_mock_devices();
 
-        handle_message(devices.clone(), mock_event_handler, &message.unwrap()).await;
+        let lwm2m_consumer = Lwm2mConsumer {
+            event_callback: mock_event_handler,
+            cancellation_token: CancellationToken::new(),
+            devices: devices.clone(),
+        };
+
+        lwm2m_consumer.handle_message(&message.unwrap()).await;
 
         let mock_data = MOCK_DATA.lock().unwrap();
         assert_eq!(
