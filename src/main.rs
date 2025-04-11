@@ -187,7 +187,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut base_id = 2;
 
     // add initial devices
-    let device_infos: Vec<_> = lwm2m_consumer.devices.borrow().values().cloned().collect();
+    let device_infos = lwm2m_consumer.get_device_infos();
     for device_info in device_infos {
         add_device(
             matter,
@@ -202,18 +202,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap(); // XXX better error
     }
 
-    let devices = lwm2m_consumer.devices.clone();
+    let lwm2m_consumer = Rc::new(lwm2m_consumer);
+    let lwm2m_consumer_clone = lwm2m_consumer.clone();
+
     tokio::task::spawn_local(async move {
         loop {
             tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
-            log::debug!("Known devices: {:?}", devices.borrow().keys());
+            log::debug!("Known devices: {:?}", lwm2m_consumer_clone.get_device_ids());
         }
     });
 
     loop {
         match rx.recv().await {
             Some(bnw::lwm2m_consumer::Lwm2mConsumerEvent::DeviceIncluded(device_id)) => {
-                let device_info = lwm2m_consumer.devices.borrow()[&device_id].clone(); // handle missing
+                let Some(device_info) = lwm2m_consumer.get_device_info(&device_id) else {
+                    log::warn!("Device {device_id} not found after receiving included event");
+                    continue;
+                };
                 add_device(
                     matter,
                     handler.clone(),
