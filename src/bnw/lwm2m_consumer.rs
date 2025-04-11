@@ -24,26 +24,25 @@ pub enum Lwm2mConsumerEvent {
     DeviceExcluded(DeviceId),
 }
 
-pub struct Lwm2mConsumer<F> {
-    inner: Lwm2mConsumerInner<F>,
+pub struct Lwm2mConsumer {
+    inner: Lwm2mConsumerInner,
 }
 
 // Only the inner type is Clone, but not the outer which closes the connection on drop.
 #[derive(Clone)]
-struct Lwm2mConsumerInner<F> {
-    event_callback: F,
+struct Lwm2mConsumerInner {
     cancellation_token: CancellationToken,
     device_infos: Rc<RefCell<HashMap<DeviceId, DeviceInfo>>>,
 }
 
-impl<F, G> Lwm2mConsumer<F>
-where
-    F: Fn(Lwm2mConsumerEvent) -> G + Clone + 'static,
-    G: Future<Output = ()>,
-{
-    pub async fn new(
+impl Lwm2mConsumer {
+    pub async fn new<'a, F, G>(
         event_callback: F,
-    ) -> Result<(Self, Pin<Box<dyn Future<Output = ()>>>), Lwm2mConsumerError> {
+    ) -> Result<(Self, Pin<Box<dyn Future<Output = ()> + 'a>>), Lwm2mConsumerError>
+    where
+        F: Fn(Lwm2mConsumerEvent) -> G + 'a,
+        G: Future<Output = ()>,
+    {
         let (tx, rx) = mpsc::channel(MESSAGE_BUFFER_SIZE);
         let bnw_consumer = BnwConsumer::new(LWM2MSERVER_URL_PREFIX, move |messages| {
             let tx = tx.clone();
@@ -62,7 +61,6 @@ where
 
         let lwm2m_consumer = Self {
             inner: Lwm2mConsumerInner {
-                event_callback,
                 cancellation_token: CancellationToken::new(),
                 device_infos: Rc::new(RefCell::new(device_infos)),
             },
@@ -77,7 +75,7 @@ where
                 select! {
                     Some(messages) = rx.recv() => {
                         for message in &messages {
-                            lwm2m_consumer_inner.handle_message(message).await;
+                            lwm2m_consumer_inner.handle_message(&event_callback, message).await;
                         }
                     }
                     () = lwm2m_consumer_inner.cancellation_token.cancelled() => {
@@ -108,12 +106,12 @@ where
     }
 }
 
-impl<F, G> Lwm2mConsumerInner<F>
-where
-    F: Fn(Lwm2mConsumerEvent) -> G + Clone + 'static,
-    G: Future<Output = ()>,
-{
-    async fn handle_message(&self, message: &Message) {
+impl Lwm2mConsumerInner {
+    async fn handle_message<F, G>(&self, event_callback: F, message: &Message)
+    where
+        F: Fn(Lwm2mConsumerEvent) -> G,
+        G: Future<Output = ()>,
+    {
         use lwm2m::{
             Entity, EntityKind, Method, OwnedMetadata, Payload, PayloadWithUrn, Payloads, Source,
             ValueData,
@@ -174,8 +172,7 @@ where
                         identifier
                     );
                 }
-                (self.event_callback)(Lwm2mConsumerEvent::DeviceIncluded(identifier.to_string()))
-                    .await;
+                event_callback(Lwm2mConsumerEvent::DeviceIncluded(identifier.to_string())).await;
             }
             Message {
                 operation: Method::Delete,
@@ -195,7 +192,7 @@ where
                 if self.device_infos.borrow_mut().remove(device).is_none() {
                     log::warn!("Device {} not found in devices while removing", device);
                 }
-                (self.event_callback)(Lwm2mConsumerEvent::DeviceExcluded(device.to_string())).await;
+                event_callback(Lwm2mConsumerEvent::DeviceExcluded(device.to_string())).await;
             }
             _ => {
                 log::info!(
@@ -208,7 +205,7 @@ where
     }
 }
 
-impl<F> Drop for Lwm2mConsumer<F> {
+impl Drop for Lwm2mConsumer {
     fn drop(&mut self) {
         self.inner.cancellation_token.cancel();
     }
@@ -263,13 +260,15 @@ mod tests {
 
         let lwm2m_consumer = Lwm2mConsumer {
             inner: Lwm2mConsumerInner {
-                event_callback: mock_event_handler,
                 cancellation_token: CancellationToken::new(),
                 device_infos: devices.clone(),
             },
         };
 
-        lwm2m_consumer.inner.handle_message(&message.unwrap()).await;
+        lwm2m_consumer
+            .inner
+            .handle_message(mock_event_handler, &message.unwrap())
+            .await;
 
         let mock_data = MOCK_DATA.lock().unwrap();
         assert_eq!(
@@ -302,13 +301,15 @@ mod tests {
 
         let lwm2m_consumer = Lwm2mConsumer {
             inner: Lwm2mConsumerInner {
-                event_callback: mock_event_handler,
                 cancellation_token: CancellationToken::new(),
                 device_infos: devices.clone(),
             },
         };
 
-        lwm2m_consumer.inner.handle_message(&message.unwrap()).await;
+        lwm2m_consumer
+            .inner
+            .handle_message(mock_event_handler, &message.unwrap())
+            .await;
 
         let mock_data = MOCK_DATA.lock().unwrap();
         assert_eq!(
