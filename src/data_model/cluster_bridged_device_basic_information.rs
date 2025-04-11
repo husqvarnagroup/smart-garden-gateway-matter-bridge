@@ -16,7 +16,10 @@
  */
 
 use core::cell::RefCell;
-use rs_matter::data_model::objects::*;
+use rs_matter::data_model::objects::{
+    ATTRIBUTE_LIST, Access, AttrData, AttrDataEncoder, AttrDetails, Attribute, ChangeNotifier,
+    Cluster, Dataver, FEATURE_MAP, Handler, NonBlockingHandler, Quality,
+};
 use rs_matter::error::{Error, ErrorCode};
 use rs_matter::transport::exchange::Exchange;
 use rs_matter_macros::idl_import;
@@ -121,11 +124,11 @@ impl BridgedDeviceBasicInfoCluster {
         &self.cfg
     }
 
-    pub fn set_name(&self, name: String) {
+    pub fn set_name(&self, name: &str) {
         self.node_label.borrow_mut().truncate(0);
         self.node_label
             .borrow_mut()
-            .push_str(name.as_str())
+            .push_str(name)
             .expect("Changing name should work!?");
         self.data_ver.changed();
     }

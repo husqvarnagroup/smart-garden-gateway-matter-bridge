@@ -70,7 +70,9 @@ impl Lwm2mConsumer {
         let task = Box::pin(async move {
             let mut rx = rx;
             // Hold a reference to the BnwConsumer in this future to keep the subscription open.
-            let _bnw_consumer = bnw_consumer; // Do not remove
+            // Clippy false positive, see: https://github.com/rust-lang/rust-clippy/issues/14592
+            #[allow(clippy::no_effect_underscore_binding)]
+            let _bnw_consumer = bnw_consumer;
             loop {
                 select! {
                     Some(messages) = rx.recv() => {
@@ -93,14 +95,17 @@ impl Lwm2mConsumer {
         Ok((lwm2m_consumer, task))
     }
 
+    // TODO: change to an API without cloning
     pub fn get_device_info(&self, device_id: &DeviceId) -> Option<DeviceInfo> {
         self.inner.device_infos.borrow().get(device_id).cloned()
     }
 
+    // TODO: change to an API without cloning
     pub fn get_device_infos(&self) -> Vec<DeviceInfo> {
         self.inner.device_infos.borrow().values().cloned().collect()
     }
 
+    // TODO: change to an API without cloning
     pub fn get_device_ids(&self) -> Vec<DeviceId> {
         self.inner.device_infos.borrow().keys().cloned().collect()
     }

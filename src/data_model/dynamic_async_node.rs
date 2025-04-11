@@ -31,11 +31,11 @@ impl<'a> DynamicAsyncNode<'a> {
 
     pub async fn add(&mut self, endpoint: Endpoint<'a>) -> Result<(), ()> {
         let mut endpoints = self.endpoints.write().await;
-        if !endpoints.iter().any(|ep| ep.id == endpoint.id) {
+        if endpoints.iter().any(|ep| ep.id == endpoint.id) {
+            Err(())
+        } else {
             endpoints.push(endpoint);
             Ok(())
-        } else {
-            Err(())
         }
     }
 

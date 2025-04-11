@@ -68,7 +68,7 @@ static DEV_DET: BasicInfoConfig = BasicInfoConfig {
 };
 
 static DEV_COMM: BasicCommData = BasicCommData {
-    password: 20202021,
+    password: 20_202_021,
     discriminator: 3840,
 };
 
@@ -80,6 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     local.run_until(run()).await
 }
 
+#[allow(clippy::too_many_lines)]
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::init_from_env(
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
