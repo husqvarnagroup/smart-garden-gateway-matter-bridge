@@ -203,7 +203,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap(); // XXX better error
     }
 
-    let lwm2m_consumer = Rc::new(lwm2m_consumer);
     let lwm2m_consumer_clone = lwm2m_consumer.clone();
 
     tokio::task::spawn_local(async move {

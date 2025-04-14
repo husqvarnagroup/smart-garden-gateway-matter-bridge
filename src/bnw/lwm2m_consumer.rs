@@ -24,13 +24,18 @@ pub enum Lwm2mConsumerEvent {
     DeviceExcluded(DeviceId),
 }
 
+#[derive(Clone)]
 pub struct Lwm2mConsumer {
-    inner: Lwm2mConsumerInner,
+    middle: Rc<Middle>,
 }
 
-// Only the inner type is Clone, but not the outer which closes the connection on drop.
+struct Middle {
+    inner: Inner,
+}
+
+// Only the inner and outer types are Clone, but not the middle which closes the connection on drop.
 #[derive(Clone)]
-struct Lwm2mConsumerInner {
+struct Inner {
     cancellation_token: CancellationToken,
     device_infos: Rc<RefCell<HashMap<DeviceId, DeviceInfo>>>,
 }
@@ -59,13 +64,11 @@ impl Lwm2mConsumer {
             .map(|device| (device.id.clone(), device))
             .collect();
 
-        let lwm2m_consumer = Self {
-            inner: Lwm2mConsumerInner {
-                cancellation_token: CancellationToken::new(),
-                device_infos: Rc::new(RefCell::new(device_infos)),
-            },
+        let inner = Inner {
+            cancellation_token: CancellationToken::new(),
+            device_infos: Rc::new(RefCell::new(device_infos)),
         };
-        let lwm2m_consumer_inner = lwm2m_consumer.inner.clone();
+        let inner_clone = inner.clone();
 
         let task = Box::pin(async move {
             let mut rx = rx;
@@ -77,10 +80,10 @@ impl Lwm2mConsumer {
                 select! {
                     Some(messages) = rx.recv() => {
                         for message in &messages {
-                            lwm2m_consumer_inner.handle_message(&event_callback, message).await;
+                            inner_clone.handle_message(&event_callback, message).await;
                         }
                     }
-                    () = lwm2m_consumer_inner.cancellation_token.cancelled() => {
+                    () = inner_clone.cancellation_token.cancelled() => {
                         break;
                     }
                     else => {
@@ -92,26 +95,48 @@ impl Lwm2mConsumer {
             log::info!("Shutting down Lwm2mConsumer task");
         });
 
-        Ok((lwm2m_consumer, task))
+        Ok((
+            Self {
+                middle: Rc::new(Middle { inner }),
+            },
+            task,
+        ))
     }
 
     // TODO: change to an API without cloning
     pub fn get_device_info(&self, device_id: &DeviceId) -> Option<DeviceInfo> {
-        self.inner.device_infos.borrow().get(device_id).cloned()
+        self.middle
+            .inner
+            .device_infos
+            .borrow()
+            .get(device_id)
+            .cloned()
     }
 
     // TODO: change to an API without cloning
     pub fn get_device_infos(&self) -> Vec<DeviceInfo> {
-        self.inner.device_infos.borrow().values().cloned().collect()
+        self.middle
+            .inner
+            .device_infos
+            .borrow()
+            .values()
+            .cloned()
+            .collect()
     }
 
     // TODO: change to an API without cloning
     pub fn get_device_ids(&self) -> Vec<DeviceId> {
-        self.inner.device_infos.borrow().keys().cloned().collect()
+        self.middle
+            .inner
+            .device_infos
+            .borrow()
+            .keys()
+            .cloned()
+            .collect()
     }
 }
 
-impl Lwm2mConsumerInner {
+impl Inner {
     async fn handle_message<F, G>(&self, event_callback: F, message: &Message)
     where
         F: Fn(Lwm2mConsumerEvent) -> G,
@@ -210,7 +235,7 @@ impl Lwm2mConsumerInner {
     }
 }
 
-impl Drop for Lwm2mConsumer {
+impl Drop for Middle {
     fn drop(&mut self) {
         self.inner.cancellation_token.cancel();
     }
@@ -264,13 +289,16 @@ mod tests {
         let devices = create_mock_devices();
 
         let lwm2m_consumer = Lwm2mConsumer {
-            inner: Lwm2mConsumerInner {
-                cancellation_token: CancellationToken::new(),
-                device_infos: devices.clone(),
-            },
+            middle: Rc::new(Middle {
+                inner: Inner {
+                    cancellation_token: CancellationToken::new(),
+                    device_infos: devices.clone(),
+                },
+            }),
         };
 
         lwm2m_consumer
+            .middle
             .inner
             .handle_message(mock_event_handler, &message.unwrap())
             .await;
@@ -305,13 +333,16 @@ mod tests {
         let devices = create_mock_devices();
 
         let lwm2m_consumer = Lwm2mConsumer {
-            inner: Lwm2mConsumerInner {
-                cancellation_token: CancellationToken::new(),
-                device_infos: devices.clone(),
-            },
+            middle: Rc::new(Middle {
+                inner: Inner {
+                    cancellation_token: CancellationToken::new(),
+                    device_infos: devices.clone(),
+                },
+            }),
         };
 
         lwm2m_consumer
+            .middle
             .inner
             .handle_message(mock_event_handler, &message.unwrap())
             .await;
