@@ -244,22 +244,17 @@ impl Drop for Middle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
-    static MOCK_DATA: Mutex<Vec<Lwm2mConsumerEvent>> = Mutex::new(Vec::new());
+    thread_local! {
+        static MOCK_DATA: RefCell<Vec<Lwm2mConsumerEvent>> = const { RefCell::new(Vec::new()) };
+    }
 
     fn reset_mock_data() {
-        match MOCK_DATA.lock() {
-            Ok(mut data) => data.clear(),
-            Err(mut e) => {
-                e.get_mut().clear();
-                MOCK_DATA.clear_poison();
-            }
-        }
+        MOCK_DATA.with_borrow_mut(Vec::clear);
     }
 
     async fn mock_event_handler(event: Lwm2mConsumerEvent) {
-        MOCK_DATA.lock().unwrap().push(event);
+        MOCK_DATA.with_borrow_mut(|v| v.push(event));
     }
 
     fn create_mock_devices() -> Rc<RefCell<HashMap<DeviceId, DeviceInfo>>> {
@@ -303,13 +298,14 @@ mod tests {
             .handle_message(mock_event_handler, &message.unwrap())
             .await;
 
-        let mock_data = MOCK_DATA.lock().unwrap();
-        assert_eq!(
-            mock_data[..],
-            [Lwm2mConsumerEvent::DeviceIncluded(
-                "301400000000004000000007".to_string()
-            )]
-        );
+        MOCK_DATA.with_borrow(|mock_data| {
+            assert_eq!(
+                mock_data[..],
+                [Lwm2mConsumerEvent::DeviceIncluded(
+                    "301400000000004000000007".to_string()
+                )]
+            );
+        });
 
         let mut d = devices.borrow().keys().cloned().collect::<Vec<_>>();
         d.sort();
@@ -347,13 +343,14 @@ mod tests {
             .handle_message(mock_event_handler, &message.unwrap())
             .await;
 
-        let mock_data = MOCK_DATA.lock().unwrap();
-        assert_eq!(
-            mock_data[..],
-            [Lwm2mConsumerEvent::DeviceExcluded(
-                "301400000000004000000023".to_string()
-            )]
-        );
+        MOCK_DATA.with_borrow(|mock_data| {
+            assert_eq!(
+                mock_data[..],
+                [Lwm2mConsumerEvent::DeviceExcluded(
+                    "301400000000004000000023".to_string()
+                )]
+            );
+        });
 
         let mut d = devices.borrow().keys().cloned().collect::<Vec<_>>();
         d.sort();
