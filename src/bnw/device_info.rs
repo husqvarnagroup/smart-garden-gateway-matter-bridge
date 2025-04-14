@@ -61,6 +61,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_empty_device_info() {
+        const MSG: &str = r#"{"payload":{},"success":true}"#;
+        let message = Message::try_from_json_str(MSG);
+        assert!(message.is_ok(), "{}", message.unwrap_err());
+        let devices = parse_device_infos(message.unwrap().payload).unwrap();
+        assert_eq!(devices.len(), 0);
+    }
+
+    #[test]
     fn test_parse_device_infos() {
         let file = std::fs::File::open("test/device_jsons/ic24_eco.json").unwrap();
         let reader = std::io::BufReader::new(file);
