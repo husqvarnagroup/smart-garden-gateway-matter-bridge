@@ -3,6 +3,7 @@ use lwm2m::{
     Entity, EntityKind, LWM2MSERVER_SERVICE_NAME, Message, Method, Payload, PayloadWithUrn,
     Payloads,
 };
+use std::collections::BTreeSet;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -23,7 +24,16 @@ pub struct DeviceInfo {
     // TODO: add more fields
 }
 
-pub async fn get_device_infos(consumer: &BnwConsumer) -> Result<Vec<DeviceInfo>, DeviceInfoError> {
+pub async fn get_device_ids(consumer: &BnwConsumer) -> Result<BTreeSet<DeviceId>, DeviceInfoError> {
+    // TODO: use a simpler call as soon as lwm2mserver supports it
+    get_device_infos(consumer).await.map(|d| {
+        d.iter()
+            .map(|device| device.id.clone())
+            .collect::<BTreeSet<_>>()
+    })
+}
+
+async fn get_device_infos(consumer: &BnwConsumer) -> Result<Vec<DeviceInfo>, DeviceInfoError> {
     let payloads = consumer
         .request(&Message {
             operation: Method::Read,

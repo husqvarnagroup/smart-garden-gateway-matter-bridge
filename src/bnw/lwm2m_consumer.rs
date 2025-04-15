@@ -1,7 +1,7 @@
-use crate::bnw::device_info::{self, DeviceId, DeviceInfo};
+use crate::bnw::device_info::{self, DeviceId};
 use lwm2m::{LWM2MSERVER_URL_PREFIX, Message, consumer::BnwConsumer};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::rc::Rc;
 use thiserror::Error;
@@ -37,7 +37,7 @@ struct Middle {
 #[derive(Clone)]
 struct Inner {
     cancellation_token: CancellationToken,
-    device_infos: Rc<RefCell<HashMap<DeviceId, DeviceInfo>>>,
+    device_ids: Rc<RefCell<BTreeSet<DeviceId>>>,
 }
 
 impl Lwm2mConsumer {
@@ -56,17 +56,13 @@ impl Lwm2mConsumer {
             })
         })?;
 
-        log::info!("Getting initial Device Infos");
-        let device_infos = device_info::get_device_infos(&bnw_consumer).await?;
-        log::info!("Device Infos: {:?}", device_infos);
-        let device_infos: HashMap<DeviceId, DeviceInfo> = device_infos
-            .into_iter()
-            .map(|device| (device.id.clone(), device))
-            .collect();
+        log::info!("Getting initial Device IDs");
+        let device_ids = device_info::get_device_ids(&bnw_consumer).await?;
+        log::info!("Device IDs: {device_ids:?}");
 
         let inner = Inner {
             cancellation_token: CancellationToken::new(),
-            device_infos: Rc::new(RefCell::new(device_infos)),
+            device_ids: Rc::new(RefCell::new(device_ids)),
         };
         let inner_clone = inner.clone();
 
@@ -104,33 +100,12 @@ impl Lwm2mConsumer {
     }
 
     // TODO: change to an API without cloning
-    pub fn get_device_info(&self, device_id: &DeviceId) -> Option<DeviceInfo> {
-        self.middle
-            .inner
-            .device_infos
-            .borrow()
-            .get(device_id)
-            .cloned()
-    }
-
-    // TODO: change to an API without cloning
-    pub fn get_device_infos(&self) -> Vec<DeviceInfo> {
-        self.middle
-            .inner
-            .device_infos
-            .borrow()
-            .values()
-            .cloned()
-            .collect()
-    }
-
-    // TODO: change to an API without cloning
     pub fn get_device_ids(&self) -> Vec<DeviceId> {
         self.middle
             .inner
-            .device_infos
+            .device_ids
             .borrow()
-            .keys()
+            .iter()
             .cloned()
             .collect()
     }
@@ -188,21 +163,15 @@ impl Inner {
                     log::error!("Missing identifier in includable_device update message");
                     return;
                 };
-                let device = DeviceInfo {
-                    id: identifier.to_string(),
-                };
-                if self
-                    .device_infos
-                    .borrow_mut()
-                    .insert(identifier.to_string(), device)
-                    .is_some()
-                {
+                if self.device_ids.borrow_mut().insert(identifier.to_string()) {
+                    event_callback(Lwm2mConsumerEvent::DeviceIncluded(identifier.to_string()))
+                        .await;
+                } else {
                     log::warn!(
                         "Device {} was already present while inserting and was replaced",
                         identifier
                     );
                 }
-                event_callback(Lwm2mConsumerEvent::DeviceIncluded(identifier.to_string())).await;
             }
             Message {
                 operation: Method::Delete,
@@ -219,10 +188,11 @@ impl Inner {
                     }),
                 success: None,
             } if path.as_os_str().is_empty() && source == "lwm2mserver" => {
-                if self.device_infos.borrow_mut().remove(device).is_none() {
+                if self.device_ids.borrow_mut().remove(device) {
+                    event_callback(Lwm2mConsumerEvent::DeviceExcluded(device.to_string())).await;
+                } else {
                     log::warn!("Device {} not found in devices while removing", device);
                 }
-                event_callback(Lwm2mConsumerEvent::DeviceExcluded(device.to_string())).await;
             }
             _ => {
                 log::info!(
@@ -257,20 +227,10 @@ mod tests {
         MOCK_DATA.with_borrow_mut(|v| v.push(event));
     }
 
-    fn create_mock_devices() -> Rc<RefCell<HashMap<DeviceId, DeviceInfo>>> {
-        Rc::new(RefCell::new(HashMap::from([
-            (
-                "301400000000004000000023".to_string(),
-                DeviceInfo {
-                    id: "301400000000004000000023".to_string(),
-                },
-            ),
-            (
-                "301400000000004000000042".to_string(),
-                DeviceInfo {
-                    id: "301400000000004000000042".to_string(),
-                },
-            ),
+    fn create_mock_devices() -> Rc<RefCell<BTreeSet<DeviceId>>> {
+        Rc::new(RefCell::new(BTreeSet::from([
+            "301400000000004000000023".to_string(),
+            "301400000000004000000042".to_string(),
         ])))
     }
 
@@ -287,7 +247,7 @@ mod tests {
             middle: Rc::new(Middle {
                 inner: Inner {
                     cancellation_token: CancellationToken::new(),
-                    device_infos: devices.clone(),
+                    device_ids: devices.clone(),
                 },
             }),
         };
@@ -307,8 +267,7 @@ mod tests {
             );
         });
 
-        let mut d = devices.borrow().keys().cloned().collect::<Vec<_>>();
-        d.sort();
+        let d = devices.borrow().iter().cloned().collect::<Vec<_>>();
         assert_eq!(
             d,
             vec![
@@ -332,7 +291,7 @@ mod tests {
             middle: Rc::new(Middle {
                 inner: Inner {
                     cancellation_token: CancellationToken::new(),
-                    device_infos: devices.clone(),
+                    device_ids: devices.clone(),
                 },
             }),
         };
@@ -352,8 +311,7 @@ mod tests {
             );
         });
 
-        let mut d = devices.borrow().keys().cloned().collect::<Vec<_>>();
-        d.sort();
+        let d = devices.borrow().iter().cloned().collect::<Vec<_>>();
         assert_eq!(d, vec!["301400000000004000000042"]);
     }
 }

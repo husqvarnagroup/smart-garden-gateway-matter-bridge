@@ -19,7 +19,7 @@ mod bnw;
 mod data_model;
 mod dev_att;
 
-use crate::bnw::device_info::{DeviceId, DeviceInfo};
+use crate::bnw::device_info::DeviceId;
 use crate::data_model::{
     cluster_bridged_device_basic_information,
     cluster_bridged_device_basic_information::{CLUSTER as BRIDGE_CLUSTER, OwnedBasicInfoConfig},
@@ -188,15 +188,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut base_id = 2;
 
     // add initial devices
-    let device_infos = lwm2m_consumer.get_device_infos();
-    for device_info in device_infos {
+    for device_id in lwm2m_consumer.get_device_ids() {
         add_device(
             matter,
             handler.clone(),
             &mut root_node,
             subscriptions,
             &mut base_id,
-            &device_info,
+            &device_id,
             &mut device_task_handlers,
         )
         .await
@@ -215,17 +214,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         match rx.recv().await {
             Some(bnw::lwm2m_consumer::Lwm2mConsumerEvent::DeviceIncluded(device_id)) => {
-                let Some(device_info) = lwm2m_consumer.get_device_info(&device_id) else {
-                    log::warn!("Device {device_id} not found after receiving included event");
-                    continue;
-                };
                 add_device(
                     matter,
                     handler.clone(),
                     &mut root_node,
                     subscriptions,
                     &mut base_id,
-                    &device_info,
+                    &device_id,
                     &mut device_task_handlers,
                 )
                 .await
@@ -291,12 +286,12 @@ async fn add_device<const N: usize>(
     node: &mut DynamicAsyncNode<'_>,
     subscriptions: &'static Subscriptions<N>,
     base_id: &mut EndptId,
-    device_info: &DeviceInfo,
+    device_id: &DeviceId,
     device_task_handlers: &mut HashMap<DeviceId, Device>,
 ) -> Result<(), ()> {
     const NUM_DEVICES: EndptId = 6; // TODO, dynamic
 
-    info!("Adding device {}", device_info.id);
+    info!("Adding device {}", device_id);
 
     // TODO, watch out for overflow
     let part_ids = (*base_id + 1)..=(*base_id + NUM_DEVICES);
@@ -363,27 +358,27 @@ async fn add_device<const N: usize>(
 
     let cancellation_token = CancellationToken::new();
     let cancellation_token_clone = cancellation_token.clone();
-    let device_id = device_info.id.clone();
+    let device_id_clone = device_id.clone();
     let task = Box::pin(async move {
         loop {
             for (i, on_off) in on_offs.iter().enumerate() {
                 select! {
                     () = tokio::time::sleep(tokio::time::Duration::from_secs(5)) => {},
                     () = cancellation_token_clone.cancelled() => {
-                        info!("Task for device {device_id} cancelled");
+                        info!("Task for device {device_id_clone} cancelled");
                         return;
                     },
                 }
                 on_off.0.set(!on_off.0.get());
                 subscriptions.notify_changed();
-                info!("Lamp {device_id}/{i} toggled");
+                info!("Lamp {device_id_clone}/{i} toggled");
             }
         }
     });
 
     tokio::task::spawn_local(task);
     device_task_handlers.insert(
-        device_info.id.clone(),
+        device_id.clone(),
         Device {
             base_id: *base_id,
             num_devices: NUM_DEVICES,
