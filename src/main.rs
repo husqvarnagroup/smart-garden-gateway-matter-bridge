@@ -19,7 +19,10 @@ mod bnw;
 mod data_model;
 mod dev_att;
 
-use crate::bnw::device_info::DeviceId;
+use crate::bnw::{
+    device_info::DeviceId,
+    lwm2m_consumer::{BnwConsumer, Lwm2mConsumer},
+};
 use crate::data_model::{
     cluster_bridged_device_basic_information,
     cluster_bridged_device_basic_information::{CLUSTER as BRIDGE_CLUSTER, OwnedBasicInfoConfig},
@@ -175,7 +178,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tokio::task::spawn_local(psm.run(dir, matter));
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    let (lwm2m_consumer, lwm2m_consumer_task) = bnw::lwm2m_consumer::Lwm2mConsumer::new(move |e| {
+    let (lwm2m_consumer, lwm2m_consumer_task) = Lwm2mConsumer::<BnwConsumer>::new(move |e| {
         Box::pin({
             let tx = tx.clone();
             async move { tx.send(e).await.unwrap() }

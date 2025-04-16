@@ -1,5 +1,6 @@
 use crate::bnw::device_info::{self, DeviceId};
-use lwm2m::{LWM2MSERVER_URL_PREFIX, Message, consumer::BnwConsumer};
+pub use lwm2m::consumer::BnwConsumer;
+use lwm2m::{LWM2MSERVER_URL_PREFIX, Message, consumer::BnwConsumerTrait};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::pin::Pin;
@@ -25,22 +26,23 @@ pub enum Lwm2mConsumerEvent {
 }
 
 #[derive(Clone)]
-pub struct Lwm2mConsumer {
-    middle: Rc<Middle>,
+pub struct Lwm2mConsumer<B: BnwConsumerTrait> {
+    middle: Rc<Middle<B>>,
 }
 
-struct Middle {
-    inner: Inner,
+struct Middle<B: BnwConsumerTrait> {
+    inner: Inner<B>,
 }
 
 // Only the inner and outer types are Clone, but not the middle which closes the connection on drop.
 #[derive(Clone)]
-struct Inner {
+struct Inner<B: BnwConsumerTrait> {
     cancellation_token: CancellationToken,
     device_ids: Rc<RefCell<BTreeSet<DeviceId>>>,
+    bnw_consumer: B,
 }
 
-impl Lwm2mConsumer {
+impl Lwm2mConsumer<BnwConsumer> {
     pub async fn new<'a, F, G>(
         event_callback: F,
     ) -> Result<(Self, Pin<Box<dyn Future<Output = ()> + 'a>>), Lwm2mConsumerError>
@@ -63,15 +65,12 @@ impl Lwm2mConsumer {
         let inner = Inner {
             cancellation_token: CancellationToken::new(),
             device_ids: Rc::new(RefCell::new(device_ids)),
+            bnw_consumer,
         };
         let inner_clone = inner.clone();
 
         let task = Box::pin(async move {
             let mut rx = rx;
-            // Hold a reference to the BnwConsumer in this future to keep the subscription open.
-            // Clippy false positive, see: https://github.com/rust-lang/rust-clippy/issues/14592
-            #[allow(clippy::no_effect_underscore_binding)]
-            let _bnw_consumer = bnw_consumer;
             loop {
                 select! {
                     Some(messages) = rx.recv() => {
@@ -111,7 +110,7 @@ impl Lwm2mConsumer {
     }
 }
 
-impl Inner {
+impl<B: BnwConsumerTrait> Inner<B> {
     async fn handle_message<F, G>(&self, event_callback: F, message: &Message)
     where
         F: Fn(Lwm2mConsumerEvent) -> G,
@@ -205,7 +204,7 @@ impl Inner {
     }
 }
 
-impl Drop for Middle {
+impl<B: BnwConsumerTrait> Drop for Middle<B> {
     fn drop(&mut self) {
         self.inner.cancellation_token.cancel();
     }
@@ -214,6 +213,7 @@ impl Drop for Middle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lwm2m::{Payloads, consumer::BnwConsumerError};
 
     thread_local! {
         static MOCK_DATA: RefCell<Vec<Lwm2mConsumerEvent>> = const { RefCell::new(Vec::new()) };
@@ -234,6 +234,19 @@ mod tests {
         ])))
     }
 
+    #[derive(Clone)]
+    struct StubBnwConsumer {}
+
+    impl BnwConsumerTrait for StubBnwConsumer {
+        async fn request(&self, _request: &Message) -> Result<Payloads, BnwConsumerError> {
+            unreachable!()
+        }
+
+        async fn include(&self, _includable_device_id: &str) -> Result<(), BnwConsumerError> {
+            unreachable!()
+        }
+    }
+
     #[tokio::test]
     async fn test_included_message() {
         const MSG: &str = r#"{"op":"update","entity":{"service":"lwm2mserver","path":"includable_device/1"},"payload":{"identifier":{"vs":"301400000000004000000007","ts":1743084391},"protocol":{"vi":1,"ts":1743084391},"inclusion_started":{"vb":true,"ts":1743084391},"inclusion_completed":{"vb":true,"ts":1743084391},"inclusion_error":{"vi":0,"ts":1743084391},"_urn":"urn:oma:lwm2m:x:28170:0.1"},"metadata":{"source":"lwm2mserver","sequence":31}}"#;
@@ -248,6 +261,7 @@ mod tests {
                 inner: Inner {
                     cancellation_token: CancellationToken::new(),
                     device_ids: devices.clone(),
+                    bnw_consumer: StubBnwConsumer {},
                 },
             }),
         };
@@ -292,6 +306,7 @@ mod tests {
                 inner: Inner {
                     cancellation_token: CancellationToken::new(),
                     device_ids: devices.clone(),
+                    bnw_consumer: StubBnwConsumer {},
                 },
             }),
         };

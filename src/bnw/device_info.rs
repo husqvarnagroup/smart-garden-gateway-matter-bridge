@@ -1,4 +1,4 @@
-use lwm2m::consumer::{BnwConsumer, BnwConsumerError};
+use lwm2m::consumer::{BnwConsumer, BnwConsumerError, BnwConsumerTrait};
 use lwm2m::{
     Entity, EntityKind, LWM2MSERVER_SERVICE_NAME, Message, Method, Payload, PayloadWithUrn,
     Payloads,
