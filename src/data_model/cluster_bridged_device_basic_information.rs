@@ -38,8 +38,6 @@ pub struct OwnedBasicInfoConfig {
     pub sw_ver: u32,
     pub sw_ver_str: String,
     pub serial_no: String,
-    /// Device name; up to 32 characters
-    pub device_name: String,
     pub vendor_name: String,
     pub product_name: String,
 }
@@ -118,10 +116,6 @@ impl BridgedDeviceBasicInfoCluster {
             node_label: RefCell::new(heapless::String::new()),
             cfg: info,
         }
-    }
-
-    pub fn get_basic_info_config(&self) -> &OwnedBasicInfoConfig {
-        &self.cfg
     }
 
     pub fn set_name(&self, name: &str) {

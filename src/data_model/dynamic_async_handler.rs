@@ -13,12 +13,6 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 
-#[derive(Hash, PartialEq, Eq)]
-struct HandlerId {
-    endpoint: EndptId,
-    cluster: ClusterId,
-}
-
 #[async_trait(?Send)]
 pub trait DynamicAsyncHandler {
     fn read_awaits(&self, _exchange: &Exchange, _attr: &AttrDetails) -> bool;

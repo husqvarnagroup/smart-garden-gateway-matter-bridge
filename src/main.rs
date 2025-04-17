@@ -20,7 +20,7 @@ mod data_model;
 mod dev_att;
 
 use crate::bnw::{
-    device_info::DeviceId,
+    device_info::{DeviceId, DeviceInfoError},
     lwm2m_consumer::{BnwConsumer, Lwm2mConsumer},
 };
 use crate::data_model::{
@@ -51,6 +51,7 @@ use rs_matter::utils::storage::pooled::PooledBuffers;
 use std::collections::{HashMap, HashSet};
 use std::net::UdpSocket;
 use std::rc::Rc;
+use thiserror::Error;
 use tokio::select;
 use tokio_util::sync::CancellationToken;
 
@@ -61,13 +62,13 @@ const NUM_BUSY_HANDLERS: usize = 20;
 static DEV_DET: BasicInfoConfig = BasicInfoConfig {
     vid: 0xFFF1,
     pid: 0x8001,
-    hw_ver: 2,
-    sw_ver: 1,
-    sw_ver_str: "1",
-    serial_no: "aabbccdd",
-    device_name: "OnOff Light",
-    product_name: "Light123",
-    vendor_name: "Vendor PQR",
+    hw_ver: 0,
+    sw_ver: 0,
+    sw_ver_str: "0",
+    serial_no: "0",
+    device_name: "Gateway",
+    product_name: "Gardena smart Gateway",
+    vendor_name: "Gardena",
 };
 
 static DEV_COMM: BasicCommData = BasicCommData {
@@ -76,6 +77,25 @@ static DEV_COMM: BasicCommData = BasicCommData {
 };
 
 static DEV_ATT: dev_att::HardCodedDevAtt = dev_att::HardCodedDevAtt::new();
+
+#[derive(Error, Debug)]
+pub enum AddDeviceError {
+    #[error("Device not found")]
+    DeviceNotFound,
+    #[error("Incomplete device info, missing {0} object")]
+    IncompleteDeviceInfo(&'static str),
+    #[error(transparent)]
+    DeviceInfo(#[from] DeviceInfoError),
+    #[error("unknown error")]
+    Unknown, // XXX remove as soon as `node.add()` and `handler.add()` return proper errors
+}
+
+impl From<()> for AddDeviceError {
+    // XXX remove as soon as `node.add()` and `handler.add()` return proper errors
+    fn from((): ()) -> Self {
+        Self::Unknown
+    }
+}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -89,7 +109,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
     );
 
-    // XXX leak is not so dramatic here
+    // NOTE: leak is not so dramatic here
     let matter = Box::leak(Box::new(Matter::new(
         &DEV_DET,
         DEV_COMM,
@@ -106,7 +126,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     info!("Matter initialized");
 
-    // XXX leak is not so dramatic here
+    // NOTE: leak is not so dramatic here
     let buffers = Box::leak(Box::new(PooledBuffers::<10, NoopRawMutex, IMBuffer>::new(
         0,
     )));
@@ -137,12 +157,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap(); // XXX better error
     root_node.add(ep_aggregator).await.unwrap(); // XXX better error
 
-    // XXX leak is not so dramatic here
+    // NOTE: leak is not so dramatic here
     let subscriptions = Box::leak(Box::new(Subscriptions::<NUM_SUBSCRIPTIONS>::new()));
 
     // Create a responder capable of handling up to NUM_SUBSCRIPTIONS subscriptions
     // All other subscription requests will be turned down with "resource exhausted"
-    // XXX leak is not so dramatic here
+    // NOTE: leak is not so dramatic here
     let responder = Box::leak(Box::new(DefaultResponder::new(
         matter,
         buffers,
@@ -157,7 +177,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // NOTE:
     // When using a custom UDP stack (e.g. for `no_std` environments), replace with a UDP socket bind for your custom UDP stack
     // The returned socket should be splittable into two halves, where each half implements `UdpSend` and `UdpReceive` respectively
-    // XXX leak is not so dramatic here
+    // NOTE: leak is not so dramatic here
     let socket = Box::leak(Box::new(async_io::Async::<UdpSocket>::bind(
         MATTER_SOCKET_BIND_ADDR,
     )?));
@@ -167,7 +187,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // NOTE:
     // Replace with your own persister for e.g. `no_std` environments
-    // XXX leak is not so dramatic here
+    // NOTE: leak is not so dramatic here
     let psm = Box::leak(Box::new(Psm::<4096>::new()));
 
     let dir = std::env::temp_dir().join("rs-matter");
@@ -191,8 +211,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut base_id = 2;
 
     // add initial devices
-    for device_id in lwm2m_consumer.get_device_ids() {
+    for device_id in lwm2m_consumer.get_cached_device_ids() {
         add_device(
+            &lwm2m_consumer,
             matter,
             handler.clone(),
             &mut root_node,
@@ -201,8 +222,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             &device_id,
             &mut device_task_handlers,
         )
-        .await
-        .unwrap(); // XXX better error
+        .await?;
     }
 
     let lwm2m_consumer_clone = lwm2m_consumer.clone();
@@ -210,7 +230,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tokio::task::spawn_local(async move {
         loop {
             tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
-            log::debug!("Known devices: {:?}", lwm2m_consumer_clone.get_device_ids());
+            log::debug!(
+                "Known devices: {:?}",
+                lwm2m_consumer_clone.get_cached_device_ids()
+            );
         }
     });
 
@@ -218,6 +241,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         match rx.recv().await {
             Some(bnw::lwm2m_consumer::Lwm2mConsumerEvent::DeviceIncluded(device_id)) => {
                 add_device(
+                    &lwm2m_consumer,
                     matter,
                     handler.clone(),
                     &mut root_node,
@@ -226,8 +250,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &device_id,
                     &mut device_task_handlers,
                 )
-                .await
-                .unwrap(); // XXX better error
+                .await?;
             }
             Some(bnw::lwm2m_consumer::Lwm2mConsumerEvent::DeviceExcluded(device_id)) => {
                 remove_device(
@@ -237,8 +260,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     device_id,
                     &mut device_task_handlers,
                 )
-                .await
-                .unwrap(); // XXX better error;
+                .await?;
             }
             None => {
                 log::error!("Channel closed");
@@ -283,7 +305,10 @@ struct Device {
     cancellation_token: CancellationToken,
 }
 
+// TODO fix too many arguments
+#[allow(clippy::too_many_arguments)]
 async fn add_device<const N: usize>(
+    lwm2m_consumer: &Lwm2mConsumer<BnwConsumer>,
     matter: &Matter<'static>,
     handler: DynamicAsyncMapHandler,
     node: &mut DynamicAsyncNode<'_>,
@@ -291,8 +316,21 @@ async fn add_device<const N: usize>(
     base_id: &mut EndptId,
     device_id: &DeviceId,
     device_task_handlers: &mut HashMap<DeviceId, Device>,
-) -> Result<(), ()> {
+) -> Result<(), AddDeviceError> {
     const NUM_DEVICES: EndptId = 6; // TODO, dynamic
+
+    let Some(device_info) = lwm2m_consumer.get_device_info(device_id).await? else {
+        log::warn!("Device {device_id} not found after receiving included event");
+        return Err(AddDeviceError::DeviceNotFound);
+    };
+
+    let Some(device_info_device) = device_info.device else {
+        return Err(AddDeviceError::IncompleteDeviceInfo("device"));
+    };
+
+    let Some(device_info_sg_common) = device_info.sg_common else {
+        return Err(AddDeviceError::IncompleteDeviceInfo("sg_common"));
+    };
 
     info!("Adding device {}", device_id);
 
@@ -314,20 +352,21 @@ async fn add_device<const N: usize>(
     )));
     handler.add(ep_composed.id, descriptor::ID, handler_descriptor)?; // XXX better error
 
-    // TODO: use fields from device_info
     let bridged_info = OwnedBasicInfoConfig {
-        sw_ver_str: "asdf".to_string(),
-        serial_no: "xyz".to_string(),
-        vendor_name: "abc".to_string(),
-        product_name: "def".to_string(),
+        sw_ver_str: device_info_device.software_version,
+        serial_no: device_info_device.serial_number,
+        vendor_name: device_info_device.manufacturer,
+        product_name: device_info_device.device_type,
         ..Default::default()
     };
-    let handler_bridged = Rc::new(HandlerCompat(
+    let info_cluster =
         cluster_bridged_device_basic_information::BridgedDeviceBasicInfoCluster::new_with_info(
             Dataver::new_rand(matter.rand()),
             bridged_info,
-        ),
-    ));
+        );
+    // Device name; up to 32 characters
+    info_cluster.set_name(device_info_sg_common.name.as_str());
+    let handler_bridged = Rc::new(HandlerCompat(info_cluster));
     handler.add(
         ep_composed.id,
         cluster_bridged_device_basic_information::ID,
@@ -354,7 +393,7 @@ async fn add_device<const N: usize>(
                 Dataver::new_rand(matter.rand()),
             ))),
         )?; // XXX better error
-        handler.add(id, cluster_on_off::ID, on_off.clone())?;
+        handler.add(id, cluster_on_off::ID, on_off.clone())?; // XXX better error
         node.add(ep_light).await?; // XXX better error
         on_offs.push(on_off);
     }
@@ -401,7 +440,7 @@ async fn remove_device<const N: usize>(
     subscriptions: &Subscriptions<N>,
     device_id: DeviceId,
     device_task_handlers: &mut HashMap<DeviceId, Device>,
-) -> Result<(), ()> {
+) -> Result<(), std::convert::Infallible> {
     info!("Removing device {device_id}");
     let Some(Device {
         base_id,

@@ -1,4 +1,4 @@
-use crate::bnw::device_info::{self, DeviceId};
+use crate::bnw::device_info::{self, DeviceId, DeviceInfoError};
 pub use lwm2m::consumer::BnwConsumer;
 use lwm2m::{LWM2MSERVER_URL_PREFIX, Message, consumer::BnwConsumerTrait};
 use std::cell::RefCell;
@@ -16,7 +16,7 @@ pub enum Lwm2mConsumerError {
     #[error(transparent)]
     BnwConsumer(#[from] lwm2m::consumer::BnwConsumerError),
     #[error(transparent)]
-    DeviceInfo(#[from] device_info::DeviceInfoError),
+    DeviceInfo(#[from] DeviceInfoError),
 }
 
 #[derive(Debug, PartialEq)]
@@ -99,7 +99,7 @@ impl Lwm2mConsumer<BnwConsumer> {
     }
 
     // TODO: change to an API without cloning
-    pub fn get_device_ids(&self) -> Vec<DeviceId> {
+    pub fn get_cached_device_ids(&self) -> Vec<DeviceId> {
         self.middle
             .inner
             .device_ids
@@ -107,6 +107,13 @@ impl Lwm2mConsumer<BnwConsumer> {
             .iter()
             .cloned()
             .collect()
+    }
+
+    pub async fn get_device_info(
+        &self,
+        device_id: &DeviceId,
+    ) -> Result<Option<device_info::DeviceInfo>, DeviceInfoError> {
+        device_info::get_device_info(&self.middle.inner.bnw_consumer, device_id).await
     }
 }
 
