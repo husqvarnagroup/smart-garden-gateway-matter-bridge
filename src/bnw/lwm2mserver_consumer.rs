@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 const MESSAGE_BUFFER_SIZE: usize = 5;
 
 #[derive(Error, Debug)]
-pub enum Lwm2mConsumerError {
+pub enum Lwm2mserverConsumerError {
     #[error(transparent)]
     BnwConsumer(#[from] lwm2m::consumer::BnwConsumerError),
     #[error(transparent)]
@@ -20,13 +20,13 @@ pub enum Lwm2mConsumerError {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Lwm2mConsumerEvent {
+pub enum Lwm2mserverConsumerEvent {
     DeviceIncluded(DeviceId),
     DeviceExcluded(DeviceId),
 }
 
 #[derive(Clone)]
-pub struct Lwm2mConsumer<B: BnwConsumerTrait> {
+pub struct Lwm2mserverConsumer<B: BnwConsumerTrait> {
     middle: Rc<Middle<B>>,
 }
 
@@ -42,12 +42,12 @@ struct Inner<B: BnwConsumerTrait> {
     bnw_consumer: B,
 }
 
-impl Lwm2mConsumer<BnwConsumer> {
+impl Lwm2mserverConsumer<BnwConsumer> {
     pub async fn new<'a, F, G>(
         event_callback: F,
-    ) -> Result<(Self, Pin<Box<dyn Future<Output = ()> + 'a>>), Lwm2mConsumerError>
+    ) -> Result<(Self, Pin<Box<dyn Future<Output = ()> + 'a>>), Lwm2mserverConsumerError>
     where
-        F: Fn(Lwm2mConsumerEvent) -> G + 'a,
+        F: Fn(Lwm2mserverConsumerEvent) -> G + 'a,
         G: Future<Output = ()>,
     {
         let (tx, rx) = mpsc::channel(MESSAGE_BUFFER_SIZE);
@@ -87,7 +87,7 @@ impl Lwm2mConsumer<BnwConsumer> {
                     }
                 }
             }
-            log::info!("Shutting down Lwm2mConsumer task");
+            log::info!("Shutting down Lwm2mserverConsumer task");
         });
 
         Ok((
@@ -120,7 +120,7 @@ impl Lwm2mConsumer<BnwConsumer> {
 impl<B: BnwConsumerTrait> Inner<B> {
     async fn handle_message<F, G>(&self, event_callback: F, message: &Message)
     where
-        F: Fn(Lwm2mConsumerEvent) -> G,
+        F: Fn(Lwm2mserverConsumerEvent) -> G,
         G: Future<Output = ()>,
     {
         use lwm2m::{
@@ -170,8 +170,10 @@ impl<B: BnwConsumerTrait> Inner<B> {
                     return;
                 };
                 if self.device_ids.borrow_mut().insert(identifier.to_string()) {
-                    event_callback(Lwm2mConsumerEvent::DeviceIncluded(identifier.to_string()))
-                        .await;
+                    event_callback(Lwm2mserverConsumerEvent::DeviceIncluded(
+                        identifier.to_string(),
+                    ))
+                    .await;
                 } else {
                     log::warn!(
                         "Device {} was already present while inserting and was replaced",
@@ -195,7 +197,8 @@ impl<B: BnwConsumerTrait> Inner<B> {
                 success: None,
             } if path.as_os_str().is_empty() && source == "lwm2mserver" => {
                 if self.device_ids.borrow_mut().remove(device) {
-                    event_callback(Lwm2mConsumerEvent::DeviceExcluded(device.to_string())).await;
+                    event_callback(Lwm2mserverConsumerEvent::DeviceExcluded(device.to_string()))
+                        .await;
                 } else {
                     log::warn!("Device {} not found in devices while removing", device);
                 }
@@ -223,14 +226,14 @@ mod tests {
     use lwm2m::{Payloads, consumer::BnwConsumerError};
 
     thread_local! {
-        static MOCK_DATA: RefCell<Vec<Lwm2mConsumerEvent>> = const { RefCell::new(Vec::new()) };
+        static MOCK_DATA: RefCell<Vec<Lwm2mserverConsumerEvent >> = const { RefCell::new(Vec::new()) };
     }
 
     fn reset_mock_data() {
         MOCK_DATA.with_borrow_mut(Vec::clear);
     }
 
-    async fn mock_event_handler(event: Lwm2mConsumerEvent) {
+    async fn mock_event_handler(event: Lwm2mserverConsumerEvent) {
         MOCK_DATA.with_borrow_mut(|v| v.push(event));
     }
 
@@ -263,7 +266,7 @@ mod tests {
         reset_mock_data();
         let devices = create_mock_devices();
 
-        let lwm2m_consumer = Lwm2mConsumer {
+        let lwm2mserver_consumer = Lwm2mserverConsumer {
             middle: Rc::new(Middle {
                 inner: Inner {
                     cancellation_token: CancellationToken::new(),
@@ -273,7 +276,7 @@ mod tests {
             }),
         };
 
-        lwm2m_consumer
+        lwm2mserver_consumer
             .middle
             .inner
             .handle_message(mock_event_handler, &message.unwrap())
@@ -282,7 +285,7 @@ mod tests {
         MOCK_DATA.with_borrow(|mock_data| {
             assert_eq!(
                 mock_data[..],
-                [Lwm2mConsumerEvent::DeviceIncluded(
+                [Lwm2mserverConsumerEvent::DeviceIncluded(
                     "301400000000004000000007".to_string()
                 )]
             );
@@ -308,7 +311,7 @@ mod tests {
         reset_mock_data();
         let devices = create_mock_devices();
 
-        let lwm2m_consumer = Lwm2mConsumer {
+        let lwm2mserver_consumer = Lwm2mserverConsumer {
             middle: Rc::new(Middle {
                 inner: Inner {
                     cancellation_token: CancellationToken::new(),
@@ -318,7 +321,7 @@ mod tests {
             }),
         };
 
-        lwm2m_consumer
+        lwm2mserver_consumer
             .middle
             .inner
             .handle_message(mock_event_handler, &message.unwrap())
@@ -327,7 +330,7 @@ mod tests {
         MOCK_DATA.with_borrow(|mock_data| {
             assert_eq!(
                 mock_data[..],
-                [Lwm2mConsumerEvent::DeviceExcluded(
+                [Lwm2mserverConsumerEvent::DeviceExcluded(
                     "301400000000004000000023".to_string()
                 )]
             );

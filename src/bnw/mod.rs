@@ -1,2 +1,2 @@
 pub mod device_info;
-pub mod lwm2m_consumer;
+pub mod lwm2mserver_consumer;

@@ -21,7 +21,7 @@ mod dev_att;
 
 use crate::bnw::{
     device_info::{DeviceId, DeviceInfoError},
-    lwm2m_consumer::{BnwConsumer, Lwm2mConsumer},
+    lwm2mserver_consumer::{BnwConsumer, Lwm2mserverConsumer},
 };
 use crate::data_model::{
     cluster_bridged_device_basic_information,
@@ -198,22 +198,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tokio::task::spawn_local(psm.run(dir, matter));
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    let (lwm2m_consumer, lwm2m_consumer_task) = Lwm2mConsumer::<BnwConsumer>::new(move |e| {
-        Box::pin({
-            let tx = tx.clone();
-            async move { tx.send(e).await.unwrap() }
+    let (lwm2mserver_consumer, lwm2mserver_consumer_task) =
+        Lwm2mserverConsumer::<BnwConsumer>::new(move |e| {
+            Box::pin({
+                let tx = tx.clone();
+                async move { tx.send(e).await.unwrap() }
+            })
         })
-    })
-    .await?;
-    tokio::task::spawn_local(lwm2m_consumer_task);
+        .await?;
+    tokio::task::spawn_local(lwm2mserver_consumer_task);
 
     let mut device_task_handlers = HashMap::new();
     let mut base_id = 2;
 
     // add initial devices
-    for device_id in lwm2m_consumer.get_cached_device_ids() {
+    for device_id in lwm2mserver_consumer.get_cached_device_ids() {
         add_device(
-            &lwm2m_consumer,
+            &lwm2mserver_consumer,
             matter,
             handler.clone(),
             &mut root_node,
@@ -225,23 +226,25 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     }
 
-    let lwm2m_consumer_clone = lwm2m_consumer.clone();
+    let lwm2mserver_consumer_clone = lwm2mserver_consumer.clone();
 
     tokio::task::spawn_local(async move {
         loop {
             tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
             log::debug!(
                 "Known devices: {:?}",
-                lwm2m_consumer_clone.get_cached_device_ids()
+                lwm2mserver_consumer_clone.get_cached_device_ids()
             );
         }
     });
 
     loop {
         match rx.recv().await {
-            Some(bnw::lwm2m_consumer::Lwm2mConsumerEvent::DeviceIncluded(device_id)) => {
+            Some(bnw::lwm2mserver_consumer::Lwm2mserverConsumerEvent::DeviceIncluded(
+                device_id,
+            )) => {
                 add_device(
-                    &lwm2m_consumer,
+                    &lwm2mserver_consumer,
                     matter,
                     handler.clone(),
                     &mut root_node,
@@ -252,7 +255,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .await?;
             }
-            Some(bnw::lwm2m_consumer::Lwm2mConsumerEvent::DeviceExcluded(device_id)) => {
+            Some(bnw::lwm2mserver_consumer::Lwm2mserverConsumerEvent::DeviceExcluded(
+                device_id,
+            )) => {
                 remove_device(
                     handler.clone(),
                     &mut root_node,
@@ -308,7 +313,7 @@ struct Device {
 // TODO fix too many arguments
 #[allow(clippy::too_many_arguments)]
 async fn add_device<const N: usize>(
-    lwm2m_consumer: &Lwm2mConsumer<BnwConsumer>,
+    lwm2mserver_consumer: &Lwm2mserverConsumer<BnwConsumer>,
     matter: &Matter<'static>,
     handler: DynamicAsyncMapHandler,
     node: &mut DynamicAsyncNode<'_>,
@@ -319,7 +324,7 @@ async fn add_device<const N: usize>(
 ) -> Result<(), AddDeviceError> {
     const NUM_DEVICES: EndptId = 6; // TODO, dynamic
 
-    let Some(device_info) = lwm2m_consumer.get_device_info(device_id).await? else {
+    let Some(device_info) = lwm2mserver_consumer.get_device_info(device_id).await? else {
         log::warn!("Device {device_id} not found after receiving included event");
         return Err(AddDeviceError::DeviceNotFound);
     };
