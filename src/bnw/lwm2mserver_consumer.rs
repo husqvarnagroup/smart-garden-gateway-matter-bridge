@@ -1,6 +1,6 @@
 use crate::bnw::device_info::{self, DeviceId, DeviceInfoError};
 pub use lwm2m::consumer::BnwConsumer;
-use lwm2m::{LWM2MSERVER_URL_PREFIX, Message, consumer::BnwConsumerTrait};
+use lwm2m::{Message, consumer::BnwConsumerTrait, lwm2mserver};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::pin::Pin;
@@ -51,12 +51,16 @@ impl Lwm2mserverConsumer<BnwConsumer> {
         G: Future<Output = ()>,
     {
         let (tx, rx) = mpsc::channel(MESSAGE_BUFFER_SIZE);
-        let bnw_consumer = BnwConsumer::new(LWM2MSERVER_URL_PREFIX, move |messages| {
-            let tx = tx.clone();
-            Box::pin(async move {
-                tx.send(messages).await.unwrap();
-            })
-        })?;
+        let bnw_consumer = BnwConsumer::new(
+            lwm2mserver::URL_PREFIX,
+            lwm2mserver::SERVICE_NAME,
+            move |messages| {
+                let tx = tx.clone();
+                Box::pin(async move {
+                    tx.send(messages).await.unwrap();
+                })
+            },
+        )?;
 
         log::info!("Getting initial Device IDs");
         let device_ids = device_info::get_device_ids(&bnw_consumer).await?;
@@ -150,9 +154,9 @@ impl<B: BnwConsumerTrait> Inner<B> {
                     }),
                 success: None,
             } if path.starts_with("includable_device/")
-                && service == "lwm2mserver"
+                && service == lwm2mserver::SERVICE_NAME
                 && urn == "urn:oma:lwm2m:x:28170:0.1"
-                && source == "lwm2mserver"
+                && source == lwm2mserver::SERVICE_NAME
                 && matches!(
                     payload.get("inclusion_completed"),
                     Some(lwm2m::Value {
@@ -195,7 +199,7 @@ impl<B: BnwConsumerTrait> Inner<B> {
                         sequence: _,
                     }),
                 success: None,
-            } if path.as_os_str().is_empty() && source == "lwm2mserver" => {
+            } if path.as_os_str().is_empty() && source == lwm2mserver::SERVICE_NAME => {
                 if self.device_ids.borrow_mut().remove(device) {
                     event_callback(Lwm2mserverConsumerEvent::DeviceExcluded(device.to_string()))
                         .await;

@@ -1,8 +1,5 @@
 use lwm2m::consumer::{BnwConsumer, BnwConsumerError, BnwConsumerTrait};
-use lwm2m::{
-    Entity, EntityKind, LWM2MSERVER_SERVICE_NAME, Message, Method, Payload, PayloadWithUrn,
-    Payloads, Value,
-};
+use lwm2m::{Entity, EntityKind, Message, Method, Payload, PayloadWithUrn, Payloads, Value};
 use std::collections::{BTreeSet, HashMap};
 use thiserror::Error;
 
@@ -63,7 +60,7 @@ async fn get_device_infos(
             entity: Some(Entity {
                 path: std::path::PathBuf::from("devices"),
                 kind: EntityKind::Gateway {
-                    service: LWM2MSERVER_SERVICE_NAME.to_string(),
+                    service: consumer.service_name.to_string(),
                 },
             }),
             payload: Payloads::None,
