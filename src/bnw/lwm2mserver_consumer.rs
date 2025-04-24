@@ -1,20 +1,19 @@
 use crate::bnw::device_info::{self, DeviceId, DeviceInfoError};
-pub use lwm2m::consumer::BnwConsumer;
-use lwm2m::{Message, consumer::BnwConsumerTrait, lwm2mserver};
+pub use lwm2m::bnw_consumer::BnwConsumer;
+use lwm2m::{Message, bnw_consumer, lwm2mserver};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::rc::Rc;
-use thiserror::Error;
 use tokio::{select, sync::mpsc};
 use tokio_util::sync::CancellationToken;
 
 const MESSAGE_BUFFER_SIZE: usize = 5;
 
-#[derive(Error, Debug)]
+#[derive(thiserror::Error, Debug)]
 pub enum Lwm2mserverConsumerError {
     #[error(transparent)]
-    BnwConsumer(#[from] lwm2m::consumer::BnwConsumerError),
+    BnwConsumer(#[from] bnw_consumer::Error),
     #[error(transparent)]
     DeviceInfo(#[from] DeviceInfoError),
 }
@@ -26,17 +25,17 @@ pub enum Lwm2mserverConsumerEvent {
 }
 
 #[derive(Clone)]
-pub struct Lwm2mserverConsumer<B: BnwConsumerTrait> {
+pub struct Lwm2mserverConsumer<B: bnw_consumer::Trait> {
     middle: Rc<Middle<B>>,
 }
 
-struct Middle<B: BnwConsumerTrait> {
+struct Middle<B: bnw_consumer::Trait> {
     inner: Inner<B>,
 }
 
 // Only the inner and outer types are Clone, but not the middle which closes the connection on drop.
 #[derive(Clone)]
-struct Inner<B: BnwConsumerTrait> {
+struct Inner<B: bnw_consumer::Trait> {
     cancellation_token: CancellationToken,
     device_ids: Rc<RefCell<BTreeSet<DeviceId>>>,
     bnw_consumer: B,
@@ -121,7 +120,7 @@ impl Lwm2mserverConsumer<BnwConsumer> {
     }
 }
 
-impl<B: BnwConsumerTrait> Inner<B> {
+impl<B: bnw_consumer::Trait> Inner<B> {
     async fn handle_message<F, G>(&self, event_callback: F, message: &Message)
     where
         F: Fn(Lwm2mserverConsumerEvent) -> G,
@@ -218,7 +217,7 @@ impl<B: BnwConsumerTrait> Inner<B> {
     }
 }
 
-impl<B: BnwConsumerTrait> Drop for Middle<B> {
+impl<B: bnw_consumer::Trait> Drop for Middle<B> {
     fn drop(&mut self) {
         self.inner.cancellation_token.cancel();
     }
@@ -227,7 +226,7 @@ impl<B: BnwConsumerTrait> Drop for Middle<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lwm2m::{Payloads, consumer::BnwConsumerError};
+    use lwm2m::{Payloads, bnw_consumer};
 
     thread_local! {
         static MOCK_DATA: RefCell<Vec<Lwm2mserverConsumerEvent >> = const { RefCell::new(Vec::new()) };
@@ -251,12 +250,12 @@ mod tests {
     #[derive(Clone)]
     struct StubBnwConsumer {}
 
-    impl BnwConsumerTrait for StubBnwConsumer {
-        async fn request(&self, _request: &Message) -> Result<Payloads, BnwConsumerError> {
+    impl bnw_consumer::Trait for StubBnwConsumer {
+        async fn request(&self, _request: &Message) -> Result<Payloads, bnw_consumer::Error> {
             unreachable!()
         }
 
-        async fn include(&self, _includable_device_id: &str) -> Result<(), BnwConsumerError> {
+        async fn include(&self, _includable_device_id: &str) -> Result<(), bnw_consumer::Error> {
             unreachable!()
         }
     }

@@ -1,14 +1,13 @@
-use lwm2m::consumer::{BnwConsumer, BnwConsumerError, BnwConsumerTrait};
+use lwm2m::bnw_consumer::{BnwConsumer, Trait as _};
 use lwm2m::{Entity, EntityKind, Message, Method, Payload, PayloadWithUrn, Payloads, Value};
 use std::collections::{BTreeSet, HashMap};
-use thiserror::Error;
 
-#[derive(Error, Debug)]
+#[derive(thiserror::Error, Debug)]
 pub enum DeviceInfoError {
     #[error("Failed to parse device infos.")]
     ParseDeviceInfos,
     #[error(transparent)]
-    BnwConsumer(#[from] BnwConsumerError),
+    BnwConsumer(#[from] lwm2m::bnw_consumer::Error),
     #[error(transparent)]
     Other(#[from] Box<dyn std::error::Error>),
 }

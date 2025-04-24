@@ -51,7 +51,6 @@ use rs_matter::utils::storage::pooled::PooledBuffers;
 use std::collections::{HashMap, HashSet};
 use std::net::UdpSocket;
 use std::rc::Rc;
-use thiserror::Error;
 use tokio::select;
 use tokio_util::sync::CancellationToken;
 
@@ -78,7 +77,7 @@ static DEV_COMM: BasicCommData = BasicCommData {
 
 static DEV_ATT: dev_att::HardCodedDevAtt = dev_att::HardCodedDevAtt::new();
 
-#[derive(Error, Debug)]
+#[derive(thiserror::Error, Debug)]
 pub enum AddDeviceError {
     #[error("Device not found")]
     DeviceNotFound,
