@@ -15,6 +15,8 @@
  *    limitations under the License.
  */
 
+#![warn(clippy::pedantic)]
+
 mod bnw;
 mod data_model;
 mod dev_att;
