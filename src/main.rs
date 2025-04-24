@@ -26,7 +26,7 @@ use crate::bnw::{
     lwm2mserver_consumer::{BnwConsumer, Lwm2mserverConsumer},
 };
 use crate::data_model::{
-    cluster_bridged_device_basic_information,
+    AlreadyRegisteredError, cluster_bridged_device_basic_information,
     cluster_bridged_device_basic_information::{CLUSTER as BRIDGE_CLUSTER, OwnedBasicInfoConfig},
     device_types::{DEV_TYPE_AGGREGATOR_NODE, DEV_TYPE_BRIDGED_NODE},
     dynamic_async_handler::DynamicAsyncMapHandler,
@@ -87,15 +87,8 @@ pub enum AddDeviceError {
     IncompleteDeviceInfo(&'static str),
     #[error(transparent)]
     DeviceInfo(#[from] DeviceInfoError),
-    #[error("unknown error")]
-    Unknown, // XXX remove as soon as `node.add()` and `handler.add()` return proper errors
-}
-
-impl From<()> for AddDeviceError {
-    // XXX remove as soon as `node.add()` and `handler.add()` return proper errors
-    fn from((): ()) -> Self {
-        Self::Unknown
-    }
+    #[error(transparent)]
+    AlreadyRegistered(#[from] AlreadyRegisteredError),
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -155,8 +148,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     ));
     handler
         .add(ep_aggregator.id, descriptor::ID, handler_aggregator)
-        .unwrap(); // XXX better error
-    root_node.add(ep_aggregator).await.unwrap(); // XXX better error
+        .unwrap();
+    root_node.add(ep_aggregator).await.unwrap();
 
     // NOTE: leak is not so dramatic here
     let subscriptions = Box::leak(Box::new(Subscriptions::<NUM_SUBSCRIPTIONS>::new()));
@@ -356,7 +349,7 @@ async fn add_device<const N: usize>(
         Dataver::new_rand(matter.rand()),
         parts_matcher,
     )));
-    handler.add(ep_composed.id, descriptor::ID, handler_descriptor)?; // XXX better error
+    handler.add(ep_composed.id, descriptor::ID, handler_descriptor)?;
 
     let bridged_info = OwnedBasicInfoConfig {
         sw_ver_str: device_info_device.software_version,
@@ -377,9 +370,9 @@ async fn add_device<const N: usize>(
         ep_composed.id,
         cluster_bridged_device_basic_information::ID,
         handler_bridged,
-    )?; // XXX better error
+    )?;
 
-    node.add(ep_composed).await?; // XXX better error
+    node.add(ep_composed).await?;
 
     // Add devices
     let mut on_offs = Vec::new();
@@ -398,9 +391,9 @@ async fn add_device<const N: usize>(
             Rc::new(HandlerCompat(descriptor::DescriptorCluster::new(
                 Dataver::new_rand(matter.rand()),
             ))),
-        )?; // XXX better error
-        handler.add(id, cluster_on_off::ID, on_off.clone())?; // XXX better error
-        node.add(ep_light).await?; // XXX better error
+        )?;
+        handler.add(id, cluster_on_off::ID, on_off.clone())?;
+        node.add(ep_light).await?;
         on_offs.push(on_off);
     }
 

@@ -1,3 +1,4 @@
+use crate::data_model::AlreadyRegisteredError;
 use rs_matter::data_model::objects::{AsyncMetadata, Endpoint, EndptId, MetadataGuard, Node};
 use std::rc::Rc;
 use tokio::sync::{RwLock, RwLockReadGuard};
@@ -29,10 +30,10 @@ impl<'a> DynamicAsyncNode<'a> {
         }
     }
 
-    pub async fn add(&mut self, endpoint: Endpoint<'a>) -> Result<(), ()> {
+    pub async fn add(&mut self, endpoint: Endpoint<'a>) -> Result<(), AlreadyRegisteredError> {
         let mut endpoints = self.endpoints.write().await;
         if endpoints.iter().any(|ep| ep.id == endpoint.id) {
-            Err(())
+            Err(AlreadyRegisteredError)
         } else {
             endpoints.push(endpoint);
             Ok(())

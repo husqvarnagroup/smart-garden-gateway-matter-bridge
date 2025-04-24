@@ -1,3 +1,4 @@
+use crate::data_model::AlreadyRegisteredError;
 use async_trait::async_trait;
 use rs_matter::{
     data_model::objects::{
@@ -147,7 +148,7 @@ impl DynamicAsyncMapHandler {
         endpoint: EndptId,
         cluster: ClusterId,
         handler: Rc<dyn DynamicAsyncHandler>,
-    ) -> Result<(), ()> {
+    ) -> Result<(), AlreadyRegisteredError> {
         let mut handlers = self.handlers.borrow_mut();
         let clusters = handlers.entry(endpoint).or_default();
         match clusters.entry(cluster) {
@@ -155,7 +156,7 @@ impl DynamicAsyncMapHandler {
                 v.insert(handler);
                 Ok(())
             }
-            Entry::Occupied(_) => Err(()),
+            Entry::Occupied(_) => Err(AlreadyRegisteredError),
         }
     }
 
