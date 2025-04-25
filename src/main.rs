@@ -206,7 +206,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut base_id = 2;
 
     // add initial devices
-    for device_id in lwm2mserver_consumer.get_cached_device_ids() {
+    for device_id in lwm2mserver_consumer.get_cached_device_ids().iter() {
         add_device(
             &lwm2mserver_consumer,
             matter,
@@ -214,7 +214,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             &mut root_node,
             subscriptions,
             &mut base_id,
-            &device_id,
+            device_id,
             &mut device_task_handlers,
         )
         .await?;

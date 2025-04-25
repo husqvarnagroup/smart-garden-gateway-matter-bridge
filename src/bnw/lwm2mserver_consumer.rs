@@ -37,7 +37,10 @@ struct Middle<B: bnw_consumer::Trait> {
 #[derive(Clone)]
 struct Inner<B: bnw_consumer::Trait> {
     cancellation_token: CancellationToken,
-    device_ids: Rc<RefCell<BTreeSet<DeviceId>>>,
+    // The outer Rc is used as a smart pointer to make this struct Clone. The inner Rc is used for
+    // its copy-on-write functionality to be able to retrieve a snapshot of the data without having
+    // to copy everything all the time.
+    device_ids: Rc<RefCell<Rc<BTreeSet<DeviceId>>>>,
     bnw_consumer: B,
 }
 
@@ -67,7 +70,7 @@ impl Lwm2mserverConsumer<BnwConsumer> {
 
         let inner = Inner {
             cancellation_token: CancellationToken::new(),
-            device_ids: Rc::new(RefCell::new(device_ids)),
+            device_ids: Rc::new(RefCell::new(Rc::new(device_ids))),
             bnw_consumer,
         };
         let inner_clone = inner.clone();
@@ -101,15 +104,8 @@ impl Lwm2mserverConsumer<BnwConsumer> {
         ))
     }
 
-    // TODO: change to an API without cloning
-    pub fn get_cached_device_ids(&self) -> Vec<DeviceId> {
-        self.middle
-            .inner
-            .device_ids
-            .borrow()
-            .iter()
-            .cloned()
-            .collect()
+    pub fn get_cached_device_ids(&self) -> Rc<BTreeSet<DeviceId>> {
+        self.middle.inner.device_ids.borrow().clone()
     }
 
     pub async fn get_device_info(
@@ -172,7 +168,9 @@ impl<B: bnw_consumer::Trait> Inner<B> {
                     log::error!("Missing identifier in includable_device update message");
                     return;
                 };
-                if self.device_ids.borrow_mut().insert(identifier.to_string()) {
+                if Rc::make_mut(&mut *RefCell::borrow_mut(&*self.device_ids))
+                    .insert(identifier.to_string())
+                {
                     event_callback(Lwm2mserverConsumerEvent::DeviceIncluded(
                         identifier.to_string(),
                     ))
@@ -199,7 +197,7 @@ impl<B: bnw_consumer::Trait> Inner<B> {
                     }),
                 success: None,
             } if path.as_os_str().is_empty() && source == lwm2mserver::SERVICE_NAME => {
-                if self.device_ids.borrow_mut().remove(device) {
+                if Rc::make_mut(&mut *RefCell::borrow_mut(&*self.device_ids)).remove(device) {
                     event_callback(Lwm2mserverConsumerEvent::DeviceExcluded(device.to_string()))
                         .await;
                 } else {
@@ -240,11 +238,11 @@ mod tests {
         MOCK_DATA.with_borrow_mut(|v| v.push(event));
     }
 
-    fn create_mock_devices() -> Rc<RefCell<BTreeSet<DeviceId>>> {
-        Rc::new(RefCell::new(BTreeSet::from([
+    fn create_mock_devices() -> Rc<RefCell<Rc<BTreeSet<DeviceId>>>> {
+        Rc::new(RefCell::new(Rc::new(BTreeSet::from([
             "301400000000004000000023".to_string(),
             "301400000000004000000042".to_string(),
-        ])))
+        ]))))
     }
 
     #[derive(Clone)]
