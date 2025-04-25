@@ -305,7 +305,7 @@ struct Device {
 }
 
 // TODO fix too many arguments
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn add_device<const N: usize>(
     lwm2mserver_consumer: &Lwm2mserverConsumer<BnwConsumer>,
     matter: &Matter<'static>,
@@ -324,11 +324,15 @@ async fn add_device<const N: usize>(
     };
 
     let Some(device_info_device) = device_info.device else {
-        return Err(AddDeviceError::IncompleteDeviceInfo("device"));
+        return Err(AddDeviceError::IncompleteDeviceInfo(
+            "device object not found",
+        ));
     };
 
     let Some(device_info_sg_common) = device_info.sg_common else {
-        return Err(AddDeviceError::IncompleteDeviceInfo("sg_common"));
+        return Err(AddDeviceError::IncompleteDeviceInfo(
+            "sg_common object not found",
+        ));
     };
 
     info!("Adding device {}", device_id);
