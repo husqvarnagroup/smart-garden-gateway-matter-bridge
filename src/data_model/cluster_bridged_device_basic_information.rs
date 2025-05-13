@@ -16,6 +16,7 @@
  */
 
 use core::cell::RefCell;
+use rs_matter::data_model::cluster_basic_information::CapabilityMinima;
 use rs_matter::data_model::objects::{
     ATTRIBUTE_LIST, Access, AttrData, AttrDataEncoder, AttrDetails, Attribute, ChangeNotifier,
     Cluster, Dataver, FEATURE_MAP, Handler, NonBlockingHandler, Quality,
@@ -30,11 +31,14 @@ pub use bridged_device_basic_information::ID;
 
 pub use rs_matter::data_model::cluster_basic_information::{Attributes, AttributesDiscriminants};
 
+const SUPPORTED_MATTER_SPEC_VERSION: u32 = 0x0100_0000;
+
 #[derive(Default, Clone)]
 pub struct OwnedBasicInfoConfig {
     pub vid: u16,
     pub pid: u16,
     pub hw_ver: u16,
+    pub hw_ver_str: String,
     pub sw_ver: u32,
     pub sw_ver_str: String,
     pub serial_no: String,
@@ -44,68 +48,71 @@ pub struct OwnedBasicInfoConfig {
 
 pub const CLUSTER: Cluster<'static> = Cluster {
     id: ID as _,
+    revision: 0,
     feature_map: 0,
     attributes: &[
         FEATURE_MAP,
         ATTRIBUTE_LIST,
         Attribute::new(
-            AttributesDiscriminants::DMRevision as u16,
+            AttributesDiscriminants::DMRevision as u32,
             Access::RV,
             Quality::FIXED,
         ),
         Attribute::new(
-            AttributesDiscriminants::VendorName as u16,
+            AttributesDiscriminants::VendorName as u32,
             Access::RV,
             Quality::FIXED,
         ),
         Attribute::new(
-            AttributesDiscriminants::VendorId as u16,
+            AttributesDiscriminants::VendorId as u32,
             Access::RV,
             Quality::FIXED,
         ),
         Attribute::new(
-            AttributesDiscriminants::ProductName as u16,
+            AttributesDiscriminants::ProductName as u32,
             Access::RV,
             Quality::FIXED,
         ),
         Attribute::new(
-            AttributesDiscriminants::ProductId as u16,
+            AttributesDiscriminants::ProductId as u32,
             Access::RV,
             Quality::FIXED,
         ),
         Attribute::new(
-            AttributesDiscriminants::NodeLabel as u16,
+            AttributesDiscriminants::NodeLabel as u32,
             Access::RWVM,
             Quality::N,
         ),
         Attribute::new(
-            AttributesDiscriminants::HwVer as u16,
+            AttributesDiscriminants::HwVer as u32,
             Access::RV,
             Quality::FIXED,
         ),
         Attribute::new(
-            AttributesDiscriminants::SwVer as u16,
+            AttributesDiscriminants::SwVer as u32,
             Access::RV,
             Quality::FIXED,
         ),
         Attribute::new(
-            AttributesDiscriminants::SwVerString as u16,
+            AttributesDiscriminants::SwVerString as u32,
             Access::RV,
             Quality::FIXED,
         ),
         Attribute::new(
-            AttributesDiscriminants::SerialNo as u16,
+            AttributesDiscriminants::SerialNo as u32,
             Access::RV,
             Quality::FIXED,
         ),
     ],
-    commands: &[],
+    accepted_commands: &[],
+    generated_commands: &[],
 };
 
 #[derive(Clone)]
 pub struct BridgedDeviceBasicInfoCluster {
     data_ver: Dataver,
     node_label: RefCell<heapless::String<32>>, // Max node-label as per the spec
+    location: RefCell<heapless::String<32>>,   // TODO: whats the maximum length?
     cfg: OwnedBasicInfoConfig,
 }
 
@@ -114,6 +121,7 @@ impl BridgedDeviceBasicInfoCluster {
         Self {
             data_ver,
             node_label: RefCell::new(heapless::String::new()),
+            location: RefCell::new(heapless::String::new()),
             cfg: info,
         }
     }
@@ -151,10 +159,34 @@ impl BridgedDeviceBasicInfoCluster {
                     Attributes::NodeLabel(codec) => {
                         codec.encode(writer, self.node_label.borrow().as_str())
                     }
+                    Attributes::Location(codec) => {
+                        codec.encode(writer, self.location.borrow().as_str())
+                    }
                     Attributes::HwVer(codec) => codec.encode(writer, self.cfg.hw_ver),
+                    Attributes::HwVerString(codec) => codec.encode(writer, &self.cfg.hw_ver_str),
                     Attributes::SwVer(codec) => codec.encode(writer, self.cfg.sw_ver),
                     Attributes::SwVerString(codec) => codec.encode(writer, &self.cfg.sw_ver_str),
                     Attributes::SerialNo(codec) => codec.encode(writer, &self.cfg.serial_no),
+                    Attributes::CapabilityMinima(codec) => {
+                        codec.encode(
+                            writer,
+                            CapabilityMinima {
+                                // Minimum that should be supported as per spec
+                                // TODO: Report real values
+                                // TODO: Restrict # of case sessions per fabric in the code
+                                case_sessions_per_fabric: 3,
+                                // Minimum that should be supported as per spec
+                                // TODO: Report real values
+                                // TODO: Restrict # of subscriptions per fabric in the code
+                                subscriptions_per_fabric: 3,
+                            },
+                        )
+                    }
+                    Attributes::SpecificationVersion(codec) => {
+                        codec.encode(writer, SUPPORTED_MATTER_SPEC_VERSION)
+                    }
+                    // TODO: Report a real value
+                    Attributes::MaxPathsPerInvoke(codec) => codec.encode(writer, 1),
                 }
             }
         } else {

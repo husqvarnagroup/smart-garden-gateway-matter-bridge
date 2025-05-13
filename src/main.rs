@@ -64,12 +64,15 @@ static DEV_DET: BasicInfoConfig = BasicInfoConfig {
     vid: 0xFFF1,
     pid: 0x8001,
     hw_ver: 0,
+    hw_ver_str: "0",
     sw_ver: 0,
     sw_ver_str: "0",
     serial_no: "0",
     device_name: "Gateway",
     product_name: "Gardena smart Gateway",
     vendor_name: "Gardena",
+    sai: None,
+    sii: None,
 };
 
 static DEV_COMM: BasicCommData = BasicCommData {
