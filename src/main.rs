@@ -36,7 +36,7 @@ use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use log::info;
 use rs_matter::core::{BasicCommData, MATTER_PORT, Matter};
 use rs_matter::data_model::cluster_basic_information::BasicInfoConfig;
-use rs_matter::data_model::cluster_on_off;
+use rs_matter::data_model::cluster_on_off::{self, OnOffCluster};
 use rs_matter::data_model::core::IMBuffer;
 use rs_matter::data_model::device_types::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::data_model::objects::{Dataver, Endpoint, EndptId, HandlerCompat};
@@ -53,8 +53,6 @@ use rs_matter::utils::storage::pooled::PooledBuffers;
 use std::collections::{HashMap, HashSet};
 use std::net::UdpSocket;
 use std::rc::Rc;
-use tokio::select;
-use tokio_util::sync::CancellationToken;
 
 const NUM_SUBSCRIPTIONS: usize = 20;
 const NUM_HANDLERS: usize = 20;
@@ -205,7 +203,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     tokio::task::spawn_local(lwm2mserver_consumer_task);
 
-    let mut device_task_handlers = HashMap::new();
+    let mut devices = HashMap::new();
     let mut base_id = 2;
 
     // add initial devices
@@ -218,7 +216,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             subscriptions,
             &mut base_id,
             device_id,
-            &mut device_task_handlers,
+            &mut devices,
         )
         .await?;
     }
@@ -248,7 +246,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     subscriptions,
                     &mut base_id,
                     &device_id,
-                    &mut device_task_handlers,
+                    &mut devices,
                 )
                 .await?;
             }
@@ -260,7 +258,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &mut root_node,
                     subscriptions,
                     device_id,
-                    &mut device_task_handlers,
+                    &mut devices,
                 )
                 .await?;
             }
@@ -303,8 +301,7 @@ impl PartsMatcher for ComposedPartsMatcher {
 
 struct Device {
     base_id: EndptId,
-    num_devices: EndptId,
-    cancellation_token: CancellationToken,
+    on_offs: Vec<Rc<HandlerCompat<OnOffCluster>>>,
 }
 
 // TODO fix too many arguments
@@ -317,7 +314,7 @@ async fn add_device<const N: usize>(
     subscriptions: &'static Subscriptions<N>,
     base_id: &mut EndptId,
     device_id: &DeviceId,
-    device_task_handlers: &mut HashMap<DeviceId, Device>,
+    devices: &mut HashMap<DeviceId, Device>,
 ) -> Result<(), AddDeviceError> {
     const NUM_DEVICES: EndptId = 6; // TODO, dynamic
 
@@ -384,7 +381,7 @@ async fn add_device<const N: usize>(
     // Add devices
     let mut on_offs = Vec::new();
     for id in part_ids {
-        let ep_light = Endpoint {
+        let ep = Endpoint {
             id,
             device_types: &[DEV_TYPE_ON_OFF_LIGHT],
             clusters: &[cluster_on_off::CLUSTER],
@@ -400,37 +397,15 @@ async fn add_device<const N: usize>(
             ))),
         )?;
         handler.add(id, cluster_on_off::ID, on_off.clone())?;
-        node.add(ep_light).await?;
+        node.add(ep).await?;
         on_offs.push(on_off);
     }
 
-    let cancellation_token = CancellationToken::new();
-    let cancellation_token_clone = cancellation_token.clone();
-    let device_id_clone = device_id.clone();
-    let task = Box::pin(async move {
-        loop {
-            for (i, on_off) in on_offs.iter().enumerate() {
-                select! {
-                    () = tokio::time::sleep(tokio::time::Duration::from_secs(5)) => {},
-                    () = cancellation_token_clone.cancelled() => {
-                        info!("Task for device {device_id_clone} cancelled");
-                        return;
-                    },
-                }
-                on_off.0.set(!on_off.0.get());
-                subscriptions.notify_changed();
-                info!("Lamp {device_id_clone}/{i} toggled");
-            }
-        }
-    });
-
-    tokio::task::spawn_local(task);
-    device_task_handlers.insert(
+    devices.insert(
         device_id.clone(),
         Device {
             base_id: *base_id,
-            num_devices: NUM_DEVICES,
-            cancellation_token,
+            on_offs,
         },
     );
     *base_id += NUM_DEVICES + 1; // XXX
@@ -445,15 +420,10 @@ async fn remove_device<const N: usize>(
     node: &mut DynamicAsyncNode<'_>,
     subscriptions: &Subscriptions<N>,
     device_id: DeviceId,
-    device_task_handlers: &mut HashMap<DeviceId, Device>,
-) -> Result<(), std::convert::Infallible> {
+    devices: &mut HashMap<DeviceId, Device>,
+) -> Result<(), std::num::TryFromIntError> {
     info!("Removing device {device_id}");
-    let Some(Device {
-        base_id,
-        num_devices,
-        cancellation_token,
-    }) = device_task_handlers.remove(&device_id)
-    else {
+    let Some(Device { base_id, on_offs }) = devices.remove(&device_id) else {
         log::warn!("Device {device_id} not found in task handlers");
         return Ok(());
     };
@@ -465,7 +435,7 @@ async fn remove_device<const N: usize>(
         log::warn!("Failed to remove node {base_id}");
     }
 
-    let part_ids = (base_id + 1)..=(base_id + num_devices);
+    let part_ids = (base_id + 1)..=(base_id + u16::try_from(on_offs.len())?);
     for id in part_ids {
         if handler.remove_endpoint(id).is_none() {
             log::warn!("Failed to remove handlers for endpoint {base_id}");
@@ -476,7 +446,6 @@ async fn remove_device<const N: usize>(
     }
 
     subscriptions.notify_changed();
-    cancellation_token.cancel();
 
     Ok(())
 }
