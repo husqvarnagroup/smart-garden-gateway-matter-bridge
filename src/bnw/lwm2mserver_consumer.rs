@@ -1,6 +1,6 @@
 use crate::bnw::device_info::{self, DeviceId, DeviceInfoError};
 pub use lwm2m::bnw_consumer::BnwConsumer;
-use lwm2m::{Message, bnw_consumer, lwm2mserver};
+use lwm2m::{Message, ObjectsPayload, bnw_consumer, lwm2mserver};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::pin::Pin;
@@ -117,14 +117,14 @@ impl Lwm2mserverConsumer<BnwConsumer> {
 }
 
 impl<B: bnw_consumer::Trait> Inner<B> {
-    async fn handle_message<F, G>(&self, event_callback: F, message: &Message)
+    async fn handle_message<F, G>(&self, event_callback: F, message: &Message<ObjectsPayload>)
     where
         F: Fn(Lwm2mserverConsumerEvent) -> G,
         G: Future<Output = ()>,
     {
         use lwm2m::{
-            Entity, EntityKind, Method, OwnedMetadata, Payload, PayloadWithUrn, Payloads, Source,
-            ValueData,
+            Entity, EntityKind, Method, ObjectsPayload, OwnedMetadata, Payload, PayloadWithUrn,
+            Source, ValueData,
         };
 
         log::trace!("Handle message: {:?}", message);
@@ -138,7 +138,7 @@ impl<B: bnw_consumer::Trait> Inner<B> {
                         kind: EntityKind::Gateway { service },
                     }),
                 payload:
-                    Payloads::SingleObject(PayloadWithUrn {
+                    ObjectsPayload::Single(PayloadWithUrn {
                         data: Payload::Values(payload),
                         urn: Some(urn),
                     }),
@@ -189,7 +189,7 @@ impl<B: bnw_consumer::Trait> Inner<B> {
                         path,
                         kind: EntityKind::Device { device },
                     }),
-                payload: Payloads::None,
+                payload: ObjectsPayload::None,
                 metadata:
                     Some(OwnedMetadata {
                         source: Source::Source(source),
@@ -224,7 +224,7 @@ impl<B: bnw_consumer::Trait> Drop for Middle<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lwm2m::{Payloads, bnw_consumer};
+    use lwm2m::Payloads;
 
     thread_local! {
         static MOCK_DATA: RefCell<Vec<Lwm2mserverConsumerEvent >> = const { RefCell::new(Vec::new()) };
@@ -249,7 +249,10 @@ mod tests {
     struct StubBnwConsumer {}
 
     impl bnw_consumer::Trait for StubBnwConsumer {
-        async fn request(&self, _request: &Message) -> Result<Payloads, bnw_consumer::Error> {
+        async fn request<T: Payloads, S: Payloads + Sync>(
+            &self,
+            _request: &Message<S>,
+        ) -> Result<T, bnw_consumer::Error> {
             unreachable!()
         }
 
@@ -261,7 +264,7 @@ mod tests {
     #[tokio::test]
     async fn test_included_message() {
         const MSG: &str = r#"{"op":"update","entity":{"service":"lwm2mserver","path":"includable_device/1"},"payload":{"identifier":{"vs":"301400000000004000000007","ts":1743084391},"protocol":{"vi":1,"ts":1743084391},"inclusion_started":{"vb":true,"ts":1743084391},"inclusion_completed":{"vb":true,"ts":1743084391},"inclusion_error":{"vi":0,"ts":1743084391},"_urn":"urn:oma:lwm2m:x:28170:0.1"},"metadata":{"source":"lwm2mserver","sequence":31}}"#;
-        let message = Message::try_from_json_str(MSG);
+        let message = Message::<ObjectsPayload>::try_from_json_str(MSG);
         assert!(message.is_ok(), "{}", message.unwrap_err());
 
         reset_mock_data();
@@ -306,7 +309,7 @@ mod tests {
     #[tokio::test]
     async fn test_excluded_message() {
         const MSG: &str = r#"{"op":"delete","entity":{"device":"301400000000004000000023","path":""},"metadata":{"source":"lwm2mserver","sequence":10}}"#;
-        let message = Message::try_from_json_str(MSG);
+        let message = Message::<ObjectsPayload>::try_from_json_str(MSG);
         assert!(message.is_ok(), "{}", message.unwrap_err());
 
         reset_mock_data();

@@ -1,11 +1,9 @@
 use lwm2m::bnw_consumer::{BnwConsumer, Trait as _};
-use lwm2m::{Entity, EntityKind, Message, Method, Payload, PayloadWithUrn, Payloads, Value};
+use lwm2m::{DevicesPayload, Entity, EntityKind, Message, Method, ObjectsPayload, Payload, Value};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(thiserror::Error, Debug)]
 pub enum DeviceInfoError {
-    #[error("Failed to parse device infos.")]
-    ParseDeviceInfos,
     #[error(transparent)]
     BnwConsumer(#[from] lwm2m::bnw_consumer::Error),
     #[error(transparent)]
@@ -62,44 +60,36 @@ async fn get_device_infos(
                     service: consumer.service_name.to_string(),
                 },
             }),
-            payload: Payloads::None,
+            payload: ObjectsPayload::None,
             metadata: None,
             success: None,
         })
         .await?;
-    parse_device_infos(payloads)
+    Ok(parse_device_infos(payloads))
 }
 
-fn parse_device_infos(
-    payloads: Payloads,
-) -> Result<HashMap<DeviceId, DeviceInfo>, DeviceInfoError> {
-    match payloads {
-        Payloads::SingleObject(PayloadWithUrn {
-            data: Payload::Values(values),
-            urn: None,
-        }) if values.is_empty() => Ok(HashMap::new()),
-        Payloads::MultiDevice(payload) => Ok(payload
-            .into_iter()
-            .map(|mut d| {
-                let device = d.1.remove("device").and_then(|p| {
-                    if let Payload::MultiResourceValues(values) = p.data {
-                        parse_device_info_device(values)
-                    } else {
-                        None
-                    }
-                });
-                let sg_common = d.1.remove("sg_common").and_then(|p| {
-                    if let Payload::MultiResourceValues(values) = p.data {
-                        parse_device_info_sg_common(values)
-                    } else {
-                        None
-                    }
-                });
-                (d.0.clone(), DeviceInfo { device, sg_common })
-            })
-            .collect()),
-        _ => Err(DeviceInfoError::ParseDeviceInfos),
-    }
+fn parse_device_infos(payload: DevicesPayload) -> HashMap<DeviceId, DeviceInfo> {
+    payload
+        .0
+        .into_iter()
+        .map(|mut d| {
+            let device = d.1.remove("device").and_then(|p| {
+                if let Payload::MultiResourceValues(values) = p.data {
+                    parse_device_info_device(values)
+                } else {
+                    None
+                }
+            });
+            let sg_common = d.1.remove("sg_common").and_then(|p| {
+                if let Payload::MultiResourceValues(values) = p.data {
+                    parse_device_info_sg_common(values)
+                } else {
+                    None
+                }
+            });
+            (d.0.clone(), DeviceInfo { device, sg_common })
+        })
+        .collect()
 }
 
 macro_rules! parse_device_info_fn {
@@ -132,9 +122,9 @@ mod tests {
     #[test]
     fn test_empty_device_info() {
         const MSG: &str = r#"{"payload":{},"success":true}"#;
-        let message = Message::try_from_json_str(MSG);
+        let message = Message::<DevicesPayload>::try_from_json_str(MSG);
         assert!(message.is_ok(), "{}", message.unwrap_err());
-        let devices = parse_device_infos(message.unwrap().payload).unwrap();
+        let devices = parse_device_infos(message.unwrap().payload);
         assert_eq!(devices.len(), 0);
     }
 
@@ -142,13 +132,11 @@ mod tests {
     fn test_parse_device_infos() {
         let file = std::fs::File::open("test/device_jsons/ic24_eco.json").unwrap();
         let reader = std::io::BufReader::new(file);
-        let message = Message::try_from_json_reader(reader);
+        let message = Message::<DevicesPayload>::try_from_json_reader(reader);
         assert!(message.is_ok(), "{}", message.unwrap_err());
 
         let devices = parse_device_infos(message.unwrap().payload);
-        assert!(devices.is_ok(), "{}", devices.unwrap_err());
 
-        let devices = devices.unwrap();
         let [(device_id, device_info)] = devices.iter().collect::<Vec<_>>()[..] else {
             panic!("failed to parse device info");
         };
