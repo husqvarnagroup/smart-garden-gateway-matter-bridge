@@ -1,6 +1,6 @@
 use lwm2m::bnw_consumer::{BnwConsumer, Trait as _};
 use lwm2m::{DevicesPayload, Entity, EntityKind, Message, Method, ObjectsPayload, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(thiserror::Error, Debug)]
 pub enum DeviceInfoError {
@@ -88,7 +88,7 @@ fn parse_device_infos(payload: DevicesPayload) -> HashMap<DeviceId, DeviceInfo> 
 
 macro_rules! parse_device_info_fn {
     ($name:ident, $type:tt, $($field:ident),+) => {
-        fn $name(mut values: HashMap<String, HashMap<String, Value>>) -> Option<$type> {
+        fn $name(mut values: BTreeMap<String, BTreeMap<String, Value>>) -> Option<$type> {
             let mut values = values.remove("0")?;
             Some($type {
                 $(
