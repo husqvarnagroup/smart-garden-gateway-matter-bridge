@@ -1,5 +1,5 @@
 use lwm2m::bnw_consumer::{BnwConsumer, Trait as _};
-use lwm2m::{DevicesPayload, Entity, EntityKind, Message, Method, ObjectsPayload, Payload, Value};
+use lwm2m::{DevicesPayload, Entity, EntityKind, Message, Method, ObjectsPayload, Value};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(thiserror::Error, Debug)]
@@ -73,20 +73,14 @@ fn parse_device_infos(payload: DevicesPayload) -> HashMap<DeviceId, DeviceInfo> 
         .0
         .into_iter()
         .map(|mut d| {
-            let device = d.1.remove("device").and_then(|p| {
-                if let Payload::MultiResourceValues(values) = p.data {
-                    parse_device_info_device(values)
-                } else {
-                    None
-                }
-            });
-            let sg_common = d.1.remove("sg_common").and_then(|p| {
-                if let Payload::MultiResourceValues(values) = p.data {
-                    parse_device_info_sg_common(values)
-                } else {
-                    None
-                }
-            });
+            let device =
+                d.1.0
+                    .remove("device")
+                    .and_then(|p| parse_device_info_device(p.data));
+            let sg_common =
+                d.1.0
+                    .remove("sg_common")
+                    .and_then(|p| parse_device_info_sg_common(p.data));
             (d.0.clone(), DeviceInfo { device, sg_common })
         })
         .collect()
