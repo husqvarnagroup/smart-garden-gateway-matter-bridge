@@ -24,18 +24,22 @@ pub enum Lwm2mserverConsumerEvent {
     DeviceExcluded(DeviceId),
 }
 
+pub trait BnwConsumerTrait {}
+
+impl BnwConsumerTrait for BnwConsumer {}
+
 #[derive(Clone)]
-pub struct Lwm2mserverConsumer<B: bnw_consumer::Trait> {
+pub struct Lwm2mserverConsumer<B: BnwConsumerTrait> {
     middle: Rc<Middle<B>>,
 }
 
-struct Middle<B: bnw_consumer::Trait> {
+struct Middle<B: BnwConsumerTrait> {
     inner: Inner<B>,
 }
 
 // Only the inner and outer types are Clone, but not the middle which closes the connection on drop.
 #[derive(Clone)]
-struct Inner<B: bnw_consumer::Trait> {
+struct Inner<B: BnwConsumerTrait> {
     cancellation_token: CancellationToken,
     // The outer Rc is used as a smart pointer to make this struct Clone. The inner Rc is used for
     // its copy-on-write functionality to be able to retrieve a snapshot of the data without having
@@ -116,7 +120,7 @@ impl Lwm2mserverConsumer<BnwConsumer> {
     }
 }
 
-impl<B: bnw_consumer::Trait> Inner<B> {
+impl<B: BnwConsumerTrait> Inner<B> {
     async fn handle_message<F, G>(&self, event_callback: F, message: &Message<ObjectsPayload>)
     where
         F: Fn(Lwm2mserverConsumerEvent) -> G,
@@ -215,7 +219,7 @@ impl<B: bnw_consumer::Trait> Inner<B> {
     }
 }
 
-impl<B: bnw_consumer::Trait> Drop for Middle<B> {
+impl<B: BnwConsumerTrait> Drop for Middle<B> {
     fn drop(&mut self) {
         self.inner.cancellation_token.cancel();
     }
@@ -224,7 +228,6 @@ impl<B: bnw_consumer::Trait> Drop for Middle<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lwm2m::Payloads;
 
     thread_local! {
         static MOCK_DATA: RefCell<Vec<Lwm2mserverConsumerEvent >> = const { RefCell::new(Vec::new()) };
@@ -248,18 +251,7 @@ mod tests {
     #[derive(Clone)]
     struct StubBnwConsumer {}
 
-    impl bnw_consumer::Trait for StubBnwConsumer {
-        async fn request<T: Payloads, S: Payloads + Sync>(
-            &self,
-            _request: &Message<S>,
-        ) -> Result<T, bnw_consumer::Error> {
-            unreachable!()
-        }
-
-        async fn include(&self, _includable_device_id: &str) -> Result<(), bnw_consumer::Error> {
-            unreachable!()
-        }
-    }
+    impl BnwConsumerTrait for StubBnwConsumer {}
 
     #[tokio::test]
     async fn test_included_message() {

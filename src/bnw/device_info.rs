@@ -1,4 +1,4 @@
-use lwm2m::bnw_consumer::{BnwConsumer, Trait as _};
+use lwm2m::bnw_consumer::BnwConsumer;
 use lwm2m::{DevicesPayload, Entity, EntityKind, Message, Method, ObjectsPayload, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
