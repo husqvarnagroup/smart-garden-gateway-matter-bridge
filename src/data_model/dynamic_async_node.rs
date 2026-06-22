@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 GARDENA GmbH
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use crate::data_model::AlreadyRegisteredError;
 use rs_matter::data_model::objects::{AsyncMetadata, Endpoint, EndptId, MetadataGuard, Node};
 use std::rc::Rc;

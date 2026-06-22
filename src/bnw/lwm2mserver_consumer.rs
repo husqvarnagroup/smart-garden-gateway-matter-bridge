@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 GARDENA GmbH
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use crate::bnw::device_info::{self, DeviceId, DeviceInfoError};
 pub use lwm2m::bnw_consumer::BnwConsumer;
 use lwm2m::{Message, ObjectsPayload, bnw_consumer, lwm2mserver};

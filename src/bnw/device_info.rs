@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 GARDENA GmbH
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 use lwm2m::bnw_consumer::BnwConsumer;
 use lwm2m::{DevicesPayload, Entity, EntityKind, Message, Method, ObjectsPayload, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
