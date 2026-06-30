@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use lwm2m::bnw_consumer::BnwConsumer;
-use lwm2m::{DevicesPayload, Entity, EntityKind, Message, Method, ObjectsPayload, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use lwm2m::{DevicesPayload, Entity, EntityKind, Message, Method, ObjectsPayload, Payload};
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(thiserror::Error, Debug)]
 pub enum DeviceInfoError {
@@ -35,7 +35,9 @@ pub struct DeviceInfoSgCommon {
     pub name: String,
 }
 
-pub async fn get_device_ids(consumer: &BnwConsumer) -> Result<BTreeSet<DeviceId>, DeviceInfoError> {
+pub async fn get_device_ids(
+    consumer: &mut BnwConsumer,
+) -> Result<BTreeSet<DeviceId>, DeviceInfoError> {
     // TODO: use a simpler call as soon as lwm2mserver supports it
     get_device_infos(consumer)
         .await
@@ -43,7 +45,7 @@ pub async fn get_device_ids(consumer: &BnwConsumer) -> Result<BTreeSet<DeviceId>
 }
 
 pub async fn get_device_info(
-    consumer: &BnwConsumer,
+    consumer: &mut BnwConsumer,
     device_id: &DeviceId,
 ) -> Result<Option<DeviceInfo>, DeviceInfoError> {
     // TODO: use a simpler call as soon as lwm2mserver supports it
@@ -53,7 +55,7 @@ pub async fn get_device_info(
 }
 
 async fn get_device_infos(
-    consumer: &BnwConsumer,
+    consumer: &mut BnwConsumer,
 ) -> Result<HashMap<DeviceId, DeviceInfo>, DeviceInfoError> {
     let payloads = consumer
         .request(&Message {
@@ -78,12 +80,10 @@ fn parse_device_infos(payload: DevicesPayload) -> HashMap<DeviceId, DeviceInfo> 
         .into_iter()
         .map(|mut d| {
             let device =
-                d.1.0
-                    .remove("device")
+                d.1.remove("device")
                     .and_then(|p| parse_device_info_device(p.data));
             let sg_common =
-                d.1.0
-                    .remove("sg_common")
+                d.1.remove("sg_common")
                     .and_then(|p| parse_device_info_sg_common(p.data));
             (d.0.clone(), DeviceInfo { device, sg_common })
         })
@@ -92,8 +92,12 @@ fn parse_device_infos(payload: DevicesPayload) -> HashMap<DeviceId, DeviceInfo> 
 
 macro_rules! parse_device_info_fn {
     ($name:ident, $type:tt, $($field:ident),+) => {
-        fn $name(mut values: BTreeMap<String, BTreeMap<String, Value>>) -> Option<$type> {
-            let mut values = values.remove("0")?;
+        fn $name(data: Payload) -> Option<$type> {
+            let mut map = match data {
+                Payload::MultiResourceValues(m) => m,
+                _ => return None,
+            };
+            let mut values = map.remove("0")?;
             Some($type {
                 $(
                     $field: values.remove(stringify!($field)).and_then(|v| v.data.try_into().ok())?,

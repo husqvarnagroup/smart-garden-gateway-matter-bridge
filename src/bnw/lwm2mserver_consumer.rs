@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::rc::Rc;
-use tokio::{select, sync::mpsc};
+use tokio::{select, sync::Mutex, sync::mpsc};
 use tokio_util::sync::CancellationToken;
 
 const MESSAGE_BUFFER_SIZE: usize = 5;
@@ -32,9 +32,16 @@ pub trait BnwConsumerTrait {}
 
 impl BnwConsumerTrait for BnwConsumer {}
 
-#[derive(Clone)]
 pub struct Lwm2mserverConsumer<B: BnwConsumerTrait> {
     middle: Rc<Middle<B>>,
+}
+
+impl<B: BnwConsumerTrait> Clone for Lwm2mserverConsumer<B> {
+    fn clone(&self) -> Self {
+        Self {
+            middle: Rc::clone(&self.middle),
+        }
+    }
 }
 
 struct Middle<B: BnwConsumerTrait> {
@@ -42,14 +49,23 @@ struct Middle<B: BnwConsumerTrait> {
 }
 
 // Only the inner and outer types are Clone, but not the middle which closes the connection on drop.
-#[derive(Clone)]
 struct Inner<B: BnwConsumerTrait> {
     cancellation_token: CancellationToken,
     // The outer Rc is used as a smart pointer to make this struct Clone. The inner Rc is used for
     // its copy-on-write functionality to be able to retrieve a snapshot of the data without having
     // to copy everything all the time.
     device_ids: Rc<RefCell<Rc<BTreeSet<DeviceId>>>>,
-    bnw_consumer: B,
+    bnw_consumer: Rc<Mutex<B>>,
+}
+
+impl<B: BnwConsumerTrait> Clone for Inner<B> {
+    fn clone(&self) -> Self {
+        Self {
+            cancellation_token: self.cancellation_token.clone(),
+            device_ids: Rc::clone(&self.device_ids),
+            bnw_consumer: Rc::clone(&self.bnw_consumer),
+        }
+    }
 }
 
 impl Lwm2mserverConsumer<BnwConsumer> {
@@ -61,7 +77,7 @@ impl Lwm2mserverConsumer<BnwConsumer> {
         G: Future<Output = ()>,
     {
         let (tx, rx) = mpsc::channel(MESSAGE_BUFFER_SIZE);
-        let bnw_consumer = BnwConsumer::new(
+        let mut bnw_consumer = BnwConsumer::new(
             lwm2mserver::URL_PREFIX,
             lwm2mserver::SERVICE_NAME,
             move |messages| {
@@ -70,16 +86,17 @@ impl Lwm2mserverConsumer<BnwConsumer> {
                     tx.send(messages).await.unwrap();
                 })
             },
-        )?;
+        )
+        .await?;
 
         log::info!("Getting initial Device IDs");
-        let device_ids = device_info::get_device_ids(&bnw_consumer).await?;
+        let device_ids = device_info::get_device_ids(&mut bnw_consumer).await?;
         log::info!("Device IDs: {device_ids:?}");
 
         let inner = Inner {
             cancellation_token: CancellationToken::new(),
             device_ids: Rc::new(RefCell::new(Rc::new(device_ids))),
-            bnw_consumer,
+            bnw_consumer: Rc::new(Mutex::new(bnw_consumer)),
         };
         let inner_clone = inner.clone();
 
@@ -87,7 +104,14 @@ impl Lwm2mserverConsumer<BnwConsumer> {
             let mut rx = rx;
             loop {
                 select! {
-                    Some(messages) = rx.recv() => {
+                    Some(json) = rx.recv() => {
+                        let messages = match Message::<ObjectsPayload>::try_vec_from_json_str(&json) {
+                            Ok(m) => m,
+                            Err(e) => {
+                                log::error!("Failed to parse message: {e}");
+                                continue;
+                            }
+                        };
                         for message in &messages {
                             inner_clone.handle_message(&event_callback, message).await;
                         }
@@ -120,7 +144,8 @@ impl Lwm2mserverConsumer<BnwConsumer> {
         &self,
         device_id: &DeviceId,
     ) -> Result<Option<device_info::DeviceInfo>, DeviceInfoError> {
-        device_info::get_device_info(&self.middle.inner.bnw_consumer, device_id).await
+        let mut bnw_consumer = self.middle.inner.bnw_consumer.lock().await;
+        device_info::get_device_info(&mut bnw_consumer, device_id).await
     }
 }
 
@@ -271,7 +296,7 @@ mod tests {
                 inner: Inner {
                     cancellation_token: CancellationToken::new(),
                     device_ids: devices.clone(),
-                    bnw_consumer: StubBnwConsumer {},
+                    bnw_consumer: Rc::new(Mutex::new(StubBnwConsumer {})),
                 },
             }),
         };
@@ -316,7 +341,7 @@ mod tests {
                 inner: Inner {
                     cancellation_token: CancellationToken::new(),
                     device_ids: devices.clone(),
-                    bnw_consumer: StubBnwConsumer {},
+                    bnw_consumer: Rc::new(Mutex::new(StubBnwConsumer {})),
                 },
             }),
         };

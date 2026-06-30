@@ -36,8 +36,9 @@ use crate::data_model::{
 };
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use log::info;
-use rs_matter::core::{BasicCommData, MATTER_PORT, Matter};
+use rs_matter::core::{CommissioningData, MATTER_PORT, Matter};
 use rs_matter::data_model::cluster_basic_information::BasicInfoConfig;
+use rs_matter::secure_channel::spake2p::VerifierData;
 use rs_matter::data_model::cluster_on_off::{self, OnOffCluster};
 use rs_matter::data_model::core::IMBuffer;
 use rs_matter::data_model::device_types::DEV_TYPE_ON_OFF_LIGHT;
@@ -64,20 +65,12 @@ static DEV_DET: BasicInfoConfig = BasicInfoConfig {
     vid: 0xFFF1,
     pid: 0x8001,
     hw_ver: 0,
-    hw_ver_str: "0",
     sw_ver: 0,
     sw_ver_str: "0",
     serial_no: "0",
     device_name: "Gateway",
     product_name: "Gardena smart Gateway",
     vendor_name: "Gardena",
-    sai: None,
-    sii: None,
-};
-
-static DEV_COMM: BasicCommData = BasicCommData {
-    password: 20_202_021,
-    discriminator: 3840,
 };
 
 static DEV_ATT: dev_att::HardCodedDevAtt = dev_att::HardCodedDevAtt::new();
@@ -109,7 +102,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // NOTE: leak is not so dramatic here
     let matter = Box::leak(Box::new(Matter::new(
         &DEV_DET,
-        DEV_COMM,
         &DEV_ATT,
         // NOTE:
         // For `no_std` environments, provide your own epoch and rand functions here
@@ -180,7 +172,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?));
 
     // Run the Matter transport
-    tokio::task::spawn_local(matter.run(&*socket, &*socket, DiscoveryCapabilities::IP));
+    let dev_comm = CommissioningData {
+        verifier: VerifierData::new_with_pw(20_202_021, matter.rand()),
+        discriminator: 3840,
+    };
+    tokio::task::spawn_local(matter.run(
+        &*socket,
+        &*socket,
+        Some((dev_comm, DiscoveryCapabilities::new(true, false, false))),
+    ));
 
     // NOTE:
     // Replace with your own persister for e.g. `no_std` environments
