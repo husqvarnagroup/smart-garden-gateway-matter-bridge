@@ -11,21 +11,13 @@ edition = "2024"
 async-io = { version = "2", default-features = false }
 async-trait = "0.1.86"
 embassy-sync = "0.6"
-embassy-time-queue-utils = { version = "0.1", features = ["generic-queue-64"] }
+embassy-time = { version = "0.3", features = ["generic-queue-64"] }
 env_logger = "0.11"
 heapless = "0.8"
 log = "0.4"
+lwm2m = { git = "https://github.com/husqvarnagroup/smart-garden-gateway-crates.git" }
+rs-matter = { git = "https://github.com/husqvarnagroup/rs-matter.git", branch = "device-types-slice", features = ["std", "async-io", "async-compat", "zeroconf"] }
 strum = { version = "0.26", features = ["derive"], default-features = false }
 thiserror = "2.0"
 tokio = { version = "1.43.0", features = ["macros"] }
 tokio-util = "0.7"
-
-[dependencies.lwm2m]
-path = "../sg-lemonbeat-cargo/lwm2m"
-
-[dependencies.rs-matter]
-path = "../rs-matter/rs-matter"
-features = ["std", "async-io", "async-compat", "zeroconf"]
-
-[dependencies.rs-matter-macros]
-path = "../rs-matter/rs-matter-macros"
